@@ -1,0 +1,30 @@
+# Board games
+
+A home for browser board games, one folder per game. They share a look: chunky toy-box 3D boards, ink outlines, Bungee + Rubik type. `BRAINSTORM.md` has the original notes for the platform.
+
+| Game | Folder | Status |
+| --- | --- | --- |
+| Snakes & Ladders | [`snakes-and-ladders/`](snakes-and-ladders/) | Playable: 2–6 players, bots, four boards, four levels |
+
+## Run a game
+
+Each game is its own Vite + React + three.js project. With Deno:
+
+```bash
+cd snakes-and-ladders
+deno install
+deno run -A npm:vite
+```
+
+With Node: `npm install && npm run dev` inside the game's folder.
+
+## Working on it
+
+- One change per branch (`git switch -c <short-name>`), merged into `main` when it's done.
+- Before merging, run the game's tests and build, e.g. for Snakes & Ladders:
+
+```bash
+cd snakes-and-ladders
+deno test --allow-import src/game
+deno run -A npm:vite build
+```

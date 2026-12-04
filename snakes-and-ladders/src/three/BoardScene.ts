@@ -1,0 +1,2062 @@
+import * as THREE from "three";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import type { BoardLayout } from "../game/boards.ts";
+import { markPath, type Mark } from "../game/players.ts";
+import { squareToCell, type MoveResult, type Player } from "../game/rules.ts";
+import { THEMES, type Motif, type RailStyle, type SkinStyle, type Theme } from "../game/themes.ts";
+
+export type ViewMode = "iso" | "top";
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+// ---------------------------------------------------------------- palette
+export const PAL = {
+  bg: "#EFE8DA",
+  ink: "#1B1712",
+  frame: "#22304F",
+  plinth: "#F4EBD8",
+  cream: "#FFF8EA",
+  bands: ["#BDE5CD", "#BED8F4", "#D8CBF2", "#FAD0BD", "#FBE3A0"],
+  gold: "#F3B419",
+  rail: "#DD8E3C",
+  rung: "#F5D49E",
+  felt: "#2E6B4E",
+  snakes: [
+    { base: "#2FA35A", band: "#D4EC6A" },
+    { base: "#E9556F", band: "#FFE1C2" },
+    { base: "#3266D6", band: "#A9CBFF" },
+    { base: "#F08A24", band: "#2A231C" },
+  ],
+};
+
+// ---------------------------------------------------------------- easing
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const easeOut = (t: number) => 1 - (1 - t) ** 3;
+const easeIn = (t: number) => t * t * t;
+const linear = (t: number) => t;
+const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
+
+const ISO_EL = THREE.MathUtils.degToRad(33);
+const TOP_EL = THREE.MathUtils.degToRad(89.4);
+const LAYER_FX = 1; // drawn, but not outlined
+
+const UP = new THREE.Vector3(0, 1, 0);
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const TARGET = new THREE.Vector3(0, -0.15, 0.7);
+const HEAD_SCALE = 1;
+/** A raised rounded frame round a square, coloured to match the snake whose head is on it. */
+const TILE_FRAME = (() => {
+  const rounded = <T extends THREE.Path>(p: T, size: number, r: number) => {
+    const h = size / 2;
+    p.moveTo(-h + r, -h);
+    p.lineTo(h - r, -h);
+    p.quadraticCurveTo(h, -h, h, -h + r);
+    p.lineTo(h, h - r);
+    p.quadraticCurveTo(h, h, h - r, h);
+    p.lineTo(-h + r, h);
+    p.quadraticCurveTo(-h, h, -h, h - r);
+    p.lineTo(-h, -h + r);
+    p.quadraticCurveTo(-h, -h, -h + r, -h);
+    return p;
+  };
+  const shape = rounded(new THREE.Shape(), 0.9, 0.1);
+  shape.holes.push(rounded(new THREE.Path(), 0.72, 0.06));
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: false, curveSegments: 5 });
+  geo.rotateX(-Math.PI / 2);
+  return geo;
+})();
+/** How far the neck joint sits behind the centre of the head's square. */
+const HEAD_CENTRE = 0.22;
+const START_Z = 6.15;
+const DIE_REST = new THREE.Vector3(3.05, -0.1 + 0.25, START_Z);
+
+function sqPos(square: number): THREE.Vector3 {
+  const { row, col } = squareToCell(square);
+  return new THREE.Vector3(col - 4.5, 0, 4.5 - row);
+}
+const startPos = (slot: number) => new THREE.Vector3(-4.85 + slot * 0.7, 0, START_Z);
+
+const SLOT_OFFSETS: [number, number][][] = [
+  [[0, 0]],
+  [[-0.2, 0.06], [0.2, -0.06]],
+  [[-0.2, 0.16], [0.2, 0.16], [0, -0.2]],
+  [[-0.2, 0.2], [0.2, 0.2], [-0.2, -0.2], [0.2, -0.2]],
+  [[-0.22, 0.22], [0.22, 0.22], [-0.22, -0.22], [0.22, -0.22], [0, 0]],
+  [[-0.25, 0.2], [0, 0.25], [0.25, 0.2], [-0.25, -0.2], [0, -0.25], [0.25, -0.2]],
+];
+
+/** Everything that must stay in frame, whichever way the table is turned. */
+const FIT_POINTS: THREE.Vector3[] = [];
+for (const x of [-5.75, 5.75]) for (const z of [-5.75, 7.15]) for (const y of [-1.08, 1.0]) FIT_POINTS.push(new THREE.Vector3(x, y, z));
+
+// ---------------------------------------------------------------- shared materials
+
+const RAMP = (() => {
+  const t = new THREE.DataTexture(new Uint8Array([110, 190, 255]), 3, 1, THREE.RedFormat);
+  t.minFilter = t.magFilter = THREE.NearestFilter;
+  t.needsUpdate = true;
+  return t;
+})();
+const toon = (color: THREE.ColorRepresentation, map?: THREE.Texture) =>
+  new THREE.MeshToonMaterial({ color, gradientMap: RAMP, map: map ?? null });
+
+function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  draw(c.getContext("2d")!);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+const shade = (hex: string, k: number) => "#" + new THREE.Color(hex).multiplyScalar(k).getHexString();
+const tiled = (t: THREE.Texture) => {
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+};
+
+/** Rail surfaces. u runs along the rail, v around it. */
+function railTexture(style: RailStyle, color: string) {
+  return tiled(
+    canvasTex(128, 32, (g) => {
+      g.fillStyle = style === "candy" ? "#FFF8F2" : color;
+      g.fillRect(0, 0, 128, 32);
+      if (style === "wood") {
+        g.strokeStyle = shade(color, 0.72);
+        g.lineWidth = 1.5;
+        for (let i = 0; i < 6; i++) {
+          g.globalAlpha = 0.35 + (i % 2) * 0.2;
+          g.beginPath();
+          const y0 = 3 + i * 5.2;
+          for (let x = 0; x <= 128; x += 8) g.lineTo(x, y0 + Math.sin(x * 0.07 + i) * 1.4);
+          g.stroke();
+        }
+        g.globalAlpha = 1;
+      } else if (style === "bamboo") {
+        g.fillStyle = shade(color, 0.62);
+        g.fillRect(118, 0, 6, 32);
+        g.fillStyle = "rgba(255,255,255,0.35)";
+        g.fillRect(124, 0, 4, 32);
+        g.fillStyle = shade(color, 0.85);
+        for (let i = 0; i < 4; i++) g.fillRect(0, 4 + i * 8, 116, 1.5);
+      } else if (style === "rope") {
+        g.fillStyle = shade(color, 0.7);
+        for (let x = -32; x < 160; x += 16) {
+          g.beginPath();
+          g.moveTo(x, 0);
+          g.lineTo(x + 8, 0);
+          g.lineTo(x + 40, 32);
+          g.lineTo(x + 32, 32);
+          g.fill();
+        }
+      } else {
+        g.fillStyle = color;
+        for (let x = -32; x < 160; x += 32) {
+          g.beginPath();
+          g.moveTo(x, 0);
+          g.lineTo(x + 14, 0);
+          g.lineTo(x + 46, 32);
+          g.lineTo(x + 32, 32);
+          g.fill();
+        }
+      }
+    }),
+  );
+}
+
+const mix = (a: string, b: string, k: number) => "#" + new THREE.Color(a).lerp(new THREE.Color(b), k).getHexString();
+const bellyOf = (base: string) => mix(base, "#FFF4D8", 0.72);
+
+/**
+ * Snake skins, 256 x 256. u runs along the body (one tile = 0.9 world units), v goes once
+ * around it: the top and bottom rows are the spine, the middle row is the belly.
+ */
+function skinTexture(style: SkinStyle, base: string, band: string) {
+  const S = 256;
+  return canvasTex(S, S, (g) => {
+    const mid = S / 2;
+    // Darker along the back, lighter cream belly: countershading, like real snakes.
+    const grad = g.createLinearGradient(0, 0, 0, S);
+    const back = shade(base, 0.8);
+    grad.addColorStop(0, back);
+    grad.addColorStop(0.22, base);
+    grad.addColorStop(0.36, base);
+    grad.addColorStop(0.42, bellyOf(base));
+    grad.addColorStop(0.58, bellyOf(base));
+    grad.addColorStop(0.64, base);
+    grad.addColorStop(0.78, base);
+    grad.addColorStop(1, back);
+    g.fillStyle = grad;
+    g.fillRect(0, 0, S, S);
+
+    // Pattern drawn twice, at the top and bottom edges, so it wraps over the spine.
+    const dorsal = (draw: (cy: number) => void) => {
+      draw(0);
+      draw(S);
+    };
+    if (style === "chevron") {
+      // Diamond-back: a row of diamonds down the spine, dark-edged, with side flecks.
+      for (const x of [0, 128, 256]) {
+        dorsal((cy) => {
+          g.beginPath();
+          g.moveTo(x - 52, cy);
+          g.lineTo(x, cy - 44);
+          g.lineTo(x + 52, cy);
+          g.lineTo(x, cy + 44);
+          g.closePath();
+          g.fillStyle = shade(band, 0.55);
+          g.fill();
+          g.beginPath();
+          g.moveTo(x - 38, cy);
+          g.lineTo(x, cy - 32);
+          g.lineTo(x + 38, cy);
+          g.lineTo(x, cy + 32);
+          g.closePath();
+          g.fillStyle = band;
+          g.fill();
+        });
+      }
+      g.fillStyle = shade(base, 0.62);
+      for (const [x, y] of [[64, 66], [192, 66], [64, 190], [192, 190]]) {
+        g.beginPath();
+        g.ellipse(x, y, 13, 8, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else if (style === "spots") {
+      // Python saddles: big dark-rimmed blotches over the back, smaller ones on the flanks.
+      const blot = (x: number, y: number, rx: number, ry: number, rot: number) => {
+        g.fillStyle = band;
+        g.beginPath();
+        g.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = mix(base, "#FFF4D8", 0.25);
+        g.beginPath();
+        g.ellipse(x, y, rx * 0.62, ry * 0.55, rot, 0, Math.PI * 2);
+        g.fill();
+      };
+      for (const x of [0, 128, 256]) dorsal((cy) => blot(x, cy, 46, 40, 0.25));
+      for (const [x, y] of [[64, 60], [192, 72], [70, 196], [186, 184]]) blot(x, y, 22, 15, 0.5);
+    } else if (style === "rings") {
+      // Sea-krait bands that go all the way round, a little narrower on the belly.
+      for (const x of [40, 168]) {
+        g.fillStyle = band;
+        g.beginPath();
+        g.moveTo(x - 30, 0);
+        g.lineTo(x + 30, 0);
+        g.quadraticCurveTo(x + 22, mid, x + 30, S);
+        g.lineTo(x - 30, S);
+        g.quadraticCurveTo(x - 22, mid, x - 30, 0);
+        g.fill();
+      }
+    } else {
+      // Gummy candy: soft diagonal stripes that spiral round the body, no scales.
+      g.fillStyle = band;
+      for (let x = -256; x < 512; x += 128) {
+        g.beginPath();
+        g.moveTo(x, 0);
+        g.lineTo(x + 44, 0);
+        g.lineTo(x + 300, S);
+        g.lineTo(x + 256, S);
+        g.fill();
+      }
+    }
+
+    if (style !== "swirl") {
+      // Scales: staggered rows of small arcs on the back and flanks...
+      g.strokeStyle = "rgba(20,16,12,0.2)";
+      g.lineWidth = 1.4;
+      const sw = 16;
+      const sh = 13;
+      for (let row = 0; row * sh < S + sh; row++) {
+        const y = row * sh;
+        if (Math.abs(y - mid) < 34) continue;
+        for (let x = (row % 2) * (sw / 2) - sw; x < S + sw; x += sw) {
+          g.beginPath();
+          g.arc(x, y, sw * 0.55, 0.15 * Math.PI, 0.85 * Math.PI);
+          g.stroke();
+        }
+      }
+      // ...and wide plates across the belly.
+      g.strokeStyle = "rgba(20,16,12,0.16)";
+      for (let x = 0; x < S; x += 12) {
+        g.beginPath();
+        g.moveTo(x, mid - 30);
+        g.lineTo(x, mid + 30);
+        g.stroke();
+      }
+    } else {
+      // Sugar-glass sheen along the back.
+      g.fillStyle = "rgba(255,255,255,0.32)";
+      g.fillRect(0, 10, S, 10);
+      g.fillRect(0, S - 20, S, 10);
+    }
+  });
+}
+
+// ---------------------------------------------------------------- snake heads
+//
+// The head grows out of the neck: its back ring is the same size as the body tube's end, then
+// it widens into the cheeks and closes in a rounded snout. It is cut along the mouth line into
+// a skull and a lower jaw, so the jaw can drop open on a bite and show a pink mouth.
+// Local frame: +z towards the snout, +y up, origin where the neck ends.
+
+const HEAD_BACK = -0.12;
+const HEAD_FRONT = 0.6;
+const HEAD_W = 0.3; // widest half-width the planar head texture covers
+const MOUTH = -0.026; // mouth line, relative to the head's centre line
+const HINGE = 0.17; // where the jaw pivots, as a fraction of head length
+const hss = THREE.MathUtils.smoothstep;
+/** Rounds the snout off over the last 40% of the head. */
+const snoutCap = (s: number) => Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, (s - 0.6) / 0.4), 2)));
+const bulge = (s: number, end: number) => Math.sin(Math.PI * Math.min(1, s / end));
+const headW = (s: number) => (0.205 + 0.075 * Math.pow(bulge(s, 0.78), 0.8)) * snoutCap(s);
+const headTop = (s: number) => (0.176 + 0.03 * bulge(s, 0.7)) * (1 - 0.4 * hss(s, 0.42, 1)) * snoutCap(s);
+const headBot = (s: number) => (0.122 + 0.014 * bulge(s, 0.7)) * (1 - 0.3 * hss(s, 0.5, 1)) * snoutCap(s);
+/** The snout dips a little, so the snake eyes the board. */
+const headDip = (s: number) => -0.035 * hss(s, 0.3, 1);
+const headZ = (s: number) => HEAD_BACK + s * (HEAD_FRONT - HEAD_BACK);
+/** Cross-section height at angle th (0 = top): domed on top, flat underneath like the body. */
+function sectionY(th: number, top: number, bot: number) {
+  const c = Math.cos(th);
+  return c >= 0 ? top * Math.pow(c, 0.85) : -bot * Math.min(1, -c / 0.7);
+}
+/** Angle from the top where the section crosses the mouth line. */
+function mouthAngle(s: number) {
+  const bot = headBot(s);
+  if (bot < 1e-4) return Math.PI;
+  const k = Math.min(0.999, (-mouthLevel(s) / bot) * 0.7);
+  return Math.PI - Math.acos(k);
+}
+const mouthLevel = (s: number) => Math.max(MOUTH, -headBot(s) * 0.98);
+
+/** Loft a strip of cross-section points along the head (s = 0 at the neck, 1 at the snout tip). */
+function loftStrip(section: (s: number) => [number, number][], stations: number) {
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  let ring = 0;
+  for (let i = 0; i <= stations; i++) {
+    const s = i / stations;
+    const pts = section(s);
+    ring = pts.length;
+    for (const [x, y] of pts) {
+      pos.push(x, y + headDip(s), headZ(s));
+      uv.push(0.5 + x / (2 * HEAD_W), s);
+    }
+  }
+  for (let i = 0; i < stations; i++) {
+    for (let j = 0; j < ring - 1; j++) {
+      const a = i * ring + j;
+      const b = a + ring;
+      idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Points across the head at s, between two angles measured from the top. */
+function arcPoints(s: number, from: number, to: number, n: number): [number, number][] {
+  const w = headW(s);
+  const top = headTop(s);
+  const bot = headBot(s);
+  return Array.from({ length: n + 1 }, (_, k) => {
+    const th = from + ((to - from) * k) / n;
+    return [Math.sin(th) * w, Math.max(sectionY(th, top, bot), -bot)];
+  });
+}
+/** A straight line across the mouth at s, from x = a to x = b. */
+function flatPoints(s: number, a: number, b: number, n: number): [number, number][] {
+  const y = mouthLevel(s);
+  return Array.from({ length: n + 1 }, (_, k) => [a + ((b - a) * k) / n, y]);
+}
+
+/**
+ * Head skin seen from above. The skull gets planar UVs (u across, v from neck to snout), so
+ * this canvas is a top-down picture of the head: the snout at the top, the neck at the bottom.
+ */
+function headTexture(style: SkinStyle, base: string, band: string) {
+  const S = 128;
+  const P = (x: number, s: number): [number, number] => [(0.5 + x / (2 * HEAD_W)) * S, (1 - s) * S];
+  return canvasTex(S, S, (g) => {
+    g.fillStyle = base;
+    g.fillRect(0, 0, S, S);
+    // A pale lip just above the mouth line, from the corner of the mouth to the snout.
+    g.fillStyle = bellyOf(base);
+    for (let py = 0; py < S; py++) {
+      const s = 1 - (py + 0.5) / S;
+      if (s < 0.24) continue;
+      const k = 0.985 - 0.035 * hss(s, 0.24, 0.36);
+      const hw = (headW(s) / (2 * HEAD_W)) * S;
+      g.fillRect(S / 2 + hw * k, py, S, 1);
+      g.fillRect(0, py, S / 2 - hw * k, 1);
+    }
+    g.fillStyle = band;
+    const poly = (pts: [number, number][]) => {
+      g.beginPath();
+      pts.forEach(([x, s], i) => (i ? g.lineTo(...P(x, s)) : g.moveTo(...P(x, s))));
+      g.closePath();
+      g.fill();
+    };
+    const blob = (x: number, s: number, r: number) => {
+      const [px, py] = P(x, s);
+      g.beginPath();
+      g.ellipse(px, py, (r / (2 * HEAD_W)) * S, r * S * 0.9, 0, 0, Math.PI * 2);
+      g.fill();
+    };
+    if (style === "chevron") {
+      // a chevron pointing at the snout, the same mark the body wears
+      poly([[0, 0.66], [0.17, 0.28], [0.1, 0.24], [0, 0.48], [-0.1, 0.24], [-0.17, 0.28]]);
+    } else if (style === "spots") {
+      blob(0, 0.42, 0.07);
+      blob(-0.11, 0.3, 0.05);
+      blob(0.11, 0.3, 0.05);
+      blob(0, 0.62, 0.04);
+      blob(0, 0.16, 0.05);
+    } else if (style === "rings") {
+      // a collar behind the eyes and a dark crown between them
+      g.fillRect(0, P(0, 0.2)[1], S, 0.12 * S);
+      blob(0, 0.5, 0.06);
+    } else {
+      // gummy: a sugar-glass shine down the crown
+      g.fillStyle = "rgba(255,255,255,0.55)";
+      g.beginPath();
+      const [px, py] = P(-0.06, 0.5);
+      g.ellipse(px, py, 5, 26, -0.1, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+}
+
+/** A spherical cap of radius r, `angle` radians wide, centred on `dir`: irises, pupils, lids. */
+function cap(r: number, angle: number, dir: THREE.Vector3, mat: THREE.Material) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 10, 0, Math.PI * 2, 0, angle), mat);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  return m;
+}
+
+/**
+ * An illustrated snake head that grows out of the neck: a domed skull with a crown mark and a
+ * pale lip, a lower jaw hinged near the back (pink mouth, two fangs inside), eyes set into the
+ * sides under a brow, a mouth line that curls up at the corner, nostrils and a forked tongue.
+ */
+function snakeHead(style: SkinStyle, base: string, band: string) {
+  const group = new THREE.Group();
+  const gummy = style === "swirl";
+  const ST = 40;
+  const ARC = 22;
+  const mouthPink = toon("#D9506E");
+  const ink = toon(PAL.ink);
+  const white = toon("#FFFDF6");
+
+  // Skull: over the top from one mouth corner to the other, closed by a pink palate.
+  const skin = toon("#ffffff", headTexture(style, base, band));
+  const skull = new THREE.Mesh(loftStrip((s) => arcPoints(s, -mouthAngle(s), mouthAngle(s), ARC), ST), skin);
+  const palate = new THREE.Mesh(
+    loftStrip((s) => {
+      const x = Math.sin(mouthAngle(s)) * headW(s);
+      return flatPoints(s, x, -x, 6);
+    }, ST),
+    mouthPink,
+  );
+  group.add(skull, palate);
+
+  // Lower jaw: under the chin from corner to corner, topped by a pink mouth floor.
+  const jaw = new THREE.Group();
+  const hinge = new THREE.Vector3(0, MOUTH + headDip(HINGE), headZ(HINGE));
+  jaw.position.copy(hinge);
+  const jawParts = new THREE.Group();
+  jawParts.position.copy(hinge).multiplyScalar(-1);
+  const chin = new THREE.Mesh(
+    loftStrip((s) => arcPoints(s, mouthAngle(s), Math.PI * 2 - mouthAngle(s), 12), ST),
+    toon(bellyOf(base)),
+  );
+  const floor = new THREE.Mesh(
+    loftStrip((s) => {
+      const x = Math.sin(mouthAngle(s)) * headW(s);
+      return flatPoints(s, -x, x, 6);
+    }, ST),
+    mouthPink,
+  );
+  jawParts.add(chin, floor);
+  jaw.add(jawParts);
+  group.add(jaw);
+
+  // Fangs hang from the palate and hide inside the jaw until it opens.
+  for (const sd of [-1, 1]) {
+    const s = 0.84;
+    const fang = new THREE.Mesh(new THREE.ConeGeometry(0.017, 0.05, 8), white);
+    fang.rotation.x = Math.PI;
+    fang.position.set(0.055 * sd, mouthLevel(s) + headDip(s) - 0.02, headZ(s));
+    group.add(fang);
+  }
+
+  // Mouth line along each side, curling up behind the corner of the mouth: the smile.
+  for (const sd of [-1, 1]) {
+    const pts: THREE.Vector3[] = [];
+    for (const s of [0.97, 0.88, 0.74, 0.58, 0.44, 0.32]) {
+      const x = (Math.sin(mouthAngle(s)) * headW(s) + 0.006) * sd;
+      pts.push(new THREE.Vector3(x, mouthLevel(s) + headDip(s), headZ(s)));
+    }
+    const s = 0.25;
+    pts.push(new THREE.Vector3((headW(s) * 0.985 + 0.006) * sd, MOUTH + headDip(s) + 0.035, headZ(s)));
+    const lip = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, 0.011, 6), ink);
+    group.add(lip);
+  }
+
+  // Eyes sit in the sides of the skull under a heavy brow: white, an amber iris, a slit pupil.
+  const ER = 0.074;
+  const iris = toon(gummy ? "#4A2A1E" : style === "rings" ? "#3FC1B0" : "#F5B83A");
+  const brow = toon(shade(base, 0.94));
+  const se = 0.42;
+  const th = 0.86; // radians from the top of the head
+  for (const sd of [-1, 1]) {
+    const w = headW(se);
+    const top = headTop(se);
+    const sx = Math.sin(th) * w;
+    const sy = sectionY(th, top, headBot(se));
+    const n = new THREE.Vector3((sd * sx) / (w * w), sy / (top * top), 0).normalize();
+    const eye = new THREE.Group();
+    eye.position.set(sd * sx, sy + headDip(se), headZ(se)).addScaledVector(n, -0.028);
+    const look = new THREE.Vector3(n.x * 0.9, n.y * 0.75, 0.6).normalize();
+    eye.add(new THREE.Mesh(new THREE.SphereGeometry(ER, 28, 18), white));
+    eye.add(cap(ER + 0.002, 0.62, look, iris));
+    const pupil = cap(ER + 0.006, gummy ? 0.36 : 0.44, look, ink);
+    if (!gummy) {
+      // stand the slit upright: local y looks out, local z points up the eye, local x is squeezed
+      const tall = new THREE.Vector3(0, 1, 0).addScaledVector(look, -look.y).normalize();
+      const across = new THREE.Vector3().crossVectors(look, tall);
+      pupil.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(across, look, tall));
+      pupil.scale.set(0.42, 1, 1);
+    }
+    eye.add(pupil);
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 8), white);
+    glint.position.copy(look).multiplyScalar(ER + 0.004).add(new THREE.Vector3(-0.018 * sd, 0.026, 0));
+    eye.add(glint);
+    // the brow overhangs the top of the eye and slopes down towards the snout
+    eye.add(cap(ER + 0.01, 0.92, new THREE.Vector3(n.x * 0.35, 1, 0.3), brow));
+    group.add(eye);
+  }
+
+  for (const sd of [-1, 1]) {
+    const s = 0.9;
+    const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.015, 10, 8), ink);
+    nostril.scale.set(1, 0.6, 1.4);
+    nostril.position.set(0.045 * sd, headTop(s) * 0.92 + headDip(s), headZ(s));
+    group.add(nostril);
+  }
+
+  const tongue = new THREE.Group();
+  const tMat = toon("#D8294F");
+  const stem = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.2), tMat);
+  stem.position.z = 0.1;
+  tongue.add(stem);
+  for (const sd of [-1, 1]) {
+    const fork = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.08), tMat);
+    fork.position.set(0.02 * sd, 0, 0.23);
+    fork.rotation.y = 0.45 * sd;
+    tongue.add(fork);
+  }
+  tongue.position.set(0, MOUTH + headDip(1), HEAD_FRONT - 0.06);
+  tongue.scale.setScalar(0.001);
+  group.add(tongue);
+
+  group.traverse((o) => (o.castShadow = true));
+  return { group, tongue, jaw };
+}
+
+function feltTex(color: string) {
+  return canvasTex(256, 64, (g) => {
+    g.fillStyle = color;
+    g.fillRect(0, 0, 256, 64);
+    for (let i = 0; i < 1400; i++) {
+      g.fillStyle = Math.random() < 0.5 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.09)";
+      g.fillRect(Math.random() * 256, Math.random() * 64, 1.2, 1.2);
+    }
+  });
+}
+
+function flagTex([a, b]: [string, string]) {
+  return canvasTex(124, 80, (g) => {
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 6; x++) {
+      g.fillStyle = (x + y) % 2 ? a : b;
+      g.fillRect(x * 21, y * 20, 21, 20);
+    }
+  });
+}
+
+/** Small printed decorations on the tiles, one per theme. */
+function drawMotif(g: CanvasRenderingContext2D, motif: Motif, x: number, y: number, r: number) {
+  g.save();
+  g.translate(x, y);
+  g.fillStyle = g.strokeStyle = "rgba(27,23,18,0.2)";
+  g.lineWidth = r * 0.16;
+  g.lineCap = "round";
+  g.beginPath();
+  if (motif === "star") {
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const rr = i % 2 ? r * 0.45 : r;
+      g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    g.fill();
+  } else if (motif === "leaf") {
+    g.rotate(-0.7);
+    g.ellipse(0, 0, r, r * 0.45, 0, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.5)";
+    g.beginPath();
+    g.moveTo(-r * 0.8, 0);
+    g.lineTo(r * 0.8, 0);
+    g.stroke();
+  } else if (motif === "shell") {
+    g.arc(0, r * 0.3, r, Math.PI, 0);
+    g.closePath();
+    g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.55)";
+    for (let i = 1; i < 5; i++) {
+      const a = Math.PI + (i * Math.PI) / 5;
+      g.beginPath();
+      g.moveTo(0, r * 0.3);
+      g.lineTo(Math.cos(a) * r * 0.9, r * 0.3 + Math.sin(a) * r * 0.9);
+      g.stroke();
+    }
+  } else {
+    const cols = ["rgba(240,87,156,0.6)", "rgba(47,191,143,0.6)", "rgba(246,166,35,0.65)"];
+    [[-0.5, -0.3, 0.6], [0.35, -0.45, -0.5], [0, 0.4, 1.2]].forEach(([dx, dy, a], i) => {
+      g.save();
+      g.translate(dx * r, dy * r);
+      g.rotate(a);
+      g.fillStyle = cols[i];
+      g.fillRect(-r * 0.4, -r * 0.11, r * 0.8, r * 0.22);
+      g.restore();
+    });
+  }
+  g.restore();
+}
+
+function fxOnly<T extends THREE.Object3D>(o: T): T {
+  o.layers.set(LAYER_FX);
+  return o;
+}
+
+// ---------------------------------------------------------------- ink outline pass
+
+class InkPass {
+  private color: THREE.WebGLRenderTarget;
+  private normal: THREE.WebGLRenderTarget;
+  private normalMat = new THREE.MeshNormalMaterial();
+  private quad: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private quadScene = new THREE.Scene();
+  private quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  bg = new THREE.Color(PAL.bg);
+
+  constructor() {
+    this.color = new THREE.WebGLRenderTarget(1, 1, { samples: 4, type: THREE.HalfFloatType });
+    this.normal = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1) });
+    this.quad = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.ShaderMaterial({
+        uniforms: {
+          tColor: { value: this.color.texture },
+          tNormal: { value: this.normal.texture },
+          tDepth: { value: this.normal.depthTexture },
+          texel: { value: new THREE.Vector2() },
+          ink: { value: new THREE.Color(PAL.ink) },
+          depthScale: { value: 1 },
+        },
+        vertexShader: /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+        fragmentShader: /* glsl */ `
+          varying vec2 vUv;
+          uniform sampler2D tColor, tNormal, tDepth;
+          uniform vec2 texel; uniform vec3 ink; uniform float depthScale;
+          float D(vec2 o){ return texture2D(tDepth, vUv + o * texel).x; }
+          vec3 N(vec2 o){ return texture2D(tNormal, vUv + o * texel).xyz * 2.0 - 1.0; }
+          void main(){
+            vec4 col = texture2D(tColor, vUv);
+            float d = D(vec2(0.0));
+            // Laplacian of linear (orthographic) depth: zero on flat surfaces, spikes at silhouettes.
+            float lap = abs(D(vec2(1.0,0.0)) + D(vec2(-1.0,0.0)) - 2.0*d) + abs(D(vec2(0.0,1.0)) + D(vec2(0.0,-1.0)) - 2.0*d);
+            float de = smoothstep(0.45, 1.0, lap * depthScale);
+            vec3 n = N(vec2(0.0));
+            float ne = (1.0 - dot(n, N(vec2(1.0,0.0)))) + (1.0 - dot(n, N(vec2(-1.0,0.0))))
+                     + (1.0 - dot(n, N(vec2(0.0,1.0)))) + (1.0 - dot(n, N(vec2(0.0,-1.0))));
+            float nEdge = smoothstep(0.55, 1.1, ne);
+            float e = max(de, nEdge);
+            gl_FragColor = vec4(mix(col.rgb, ink, e * 0.92), 1.0);
+            #include <colorspace_fragment>
+          }`,
+        depthTest: false,
+        depthWrite: false,
+      }),
+    );
+    this.quadScene.add(this.quad);
+  }
+
+  setSize(w: number, h: number, dpr: number) {
+    const W = Math.max(1, Math.floor(w * dpr));
+    const H = Math.max(1, Math.floor(h * dpr));
+    this.color.setSize(W, H);
+    this.normal.setSize(W, H);
+    const thick = Math.max(1, dpr * 0.9);
+    this.quad.material.uniforms.texel.value.set(thick / W, thick / H);
+  }
+
+  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.OrthographicCamera) {
+    this.quad.material.uniforms.depthScale.value = (cam.far - cam.near) / 0.12;
+    r.shadowMap.needsUpdate = true;
+
+    cam.layers.set(0);
+    scene.overrideMaterial = this.normalMat;
+    r.setRenderTarget(this.normal);
+    r.setClearColor(0x8080ff, 1);
+    r.clear();
+    r.render(scene, cam);
+    scene.overrideMaterial = null;
+
+    cam.layers.enable(LAYER_FX);
+    r.setRenderTarget(this.color);
+    r.setClearColor(this.bg, 1);
+    r.clear();
+    r.render(scene, cam);
+
+    r.setRenderTarget(null);
+    r.render(this.quadScene, this.quadCam);
+  }
+
+  dispose() {
+    this.color.dispose();
+    this.normal.dispose();
+    this.normalMat.dispose();
+    this.quad.geometry.dispose();
+    this.quad.material.dispose();
+  }
+}
+
+// ---------------------------------------------------------------- scene
+
+interface Tween {
+  start: number;
+  dur: number;
+  ease: (t: number) => number;
+  fn: (t: number) => void;
+  resolve: () => void;
+}
+
+interface Path3 {
+  at(u: number): THREE.Vector3;
+  length: number;
+}
+
+/** A patch of board something lies on: snakes keep clear of each other's, pawns stand on top. */
+interface Footprint {
+  x: number;
+  z: number;
+  /** height of the top of whatever lies here */
+  top: number;
+  /** half-width, seen from above */
+  r: number;
+}
+
+interface SnakeRig {
+  head: THREE.Group;
+  restQuat: THREE.Quaternion;
+  tongue: THREE.Object3D;
+  jaw: THREE.Object3D;
+  forward: THREE.Vector3;
+  rest: THREE.Vector3;
+  path: Path3;
+}
+
+interface LadderRig {
+  path: Path3;
+  rungs: number;
+}
+
+export interface MoveHooks {
+  /** Called as each hop takes off. If it returns a promise (a spoken count), the next hop waits for it. */
+  onStep?: (i: number, square: number) => Promise<void> | void;
+  onHop?: (i: number, square: number) => void;
+  onLand?: () => void;
+  onJump?: (kind: "ladder" | "snake") => void;
+  onRung?: (i: number) => void;
+  onBite?: () => void;
+  onJumpEnd?: (kind: "ladder" | "snake") => void;
+}
+
+export class BoardScene {
+  private renderer: THREE.WebGLRenderer;
+  private ink = new InkPass();
+  private scene = new THREE.Scene();
+  private camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 80);
+  private host: HTMLElement;
+  private ro: ResizeObserver;
+  private dpr = 1;
+
+  private props = new THREE.Group();
+  private tiles!: THREE.InstancedMesh;
+  private tileBase: THREE.Color[] = [];
+  private numbers!: THREE.MeshBasicMaterial;
+  private tokens: THREE.Group[] = [];
+  private players: Player[] = [];
+  private positions: number[] = [];
+  private ladders = new Map<number, LadderRig>();
+  private snakes = new Map<number, SnakeRig>();
+  private ground: Footprint[] = [];
+  private die!: THREE.Mesh;
+  private marker: THREE.Mesh;
+  private activeIndex = -1;
+  private dust: THREE.Mesh[] = [];
+  private confetti!: THREE.InstancedMesh;
+  private confettiState: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; w: THREE.Vector3 }[] = [];
+  private confettiUntil = 0;
+  private theme: Theme = THEMES[0];
+  private board: BoardLayout | null = null;
+  private mat = {} as Record<"plinth" | "frame" | "pad" | "well" | "flag", THREE.MeshToonMaterial>;
+  private overlay: HTMLDivElement;
+  private shakeAmp = 0;
+  private rattling = false;
+
+  // camera state
+  private az = THREE.MathUtils.degToRad(-45);
+  private el = ISO_EL;
+  private zoom = 1;
+  private vaz = 0;
+  private dragging = false;
+  private attract = false;
+  mode: ViewMode = "iso";
+  private frameRect: Rect = { x: 0, y: 0, w: 1, h: 1 };
+  private extentCache = new Map<number, { hx: number; hy: number }>();
+
+  private tweens: Tween[] = [];
+  private queued = false;
+  private last = 0;
+  private disposed = false;
+  private speed = 1;
+  private reduced = false;
+
+  constructor(host: HTMLElement) {
+    this.host = host;
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.autoClear = false;
+    this.renderer.domElement.className = "board-canvas";
+    host.appendChild(this.renderer.domElement);
+    this.overlay = document.createElement("div");
+    this.overlay.className = "scene-overlay";
+    host.appendChild(this.overlay);
+
+    this.reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (this.reduced) this.speed = 0.3;
+
+    this.buildLights();
+    this.buildTable();
+    this.buildDie();
+    this.buildFx();
+    this.scene.add(this.props);
+
+    this.marker = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.3, 4), toon("#ffffff"));
+    this.marker.rotation.x = Math.PI;
+    this.marker.visible = false;
+    this.scene.add(this.marker);
+
+    this.bindInput();
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(host);
+    this.resize();
+  }
+
+  // ================================================================ build
+
+  private buildLights() {
+    this.scene.add(new THREE.HemisphereLight("#ffffff", "#E6D9C2", 1.35));
+    const sun = new THREE.DirectionalLight("#FFF4E2", 2.1);
+    sun.position.set(-5, 13, 7);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 40 });
+    sun.shadow.bias = -0.0006;
+    sun.shadow.normalBias = 0.025;
+    this.scene.add(sun);
+
+    // The table itself: only the shadows show, so the board sits on the page.
+    const ground = fxOnly(new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ color: PAL.ink, opacity: 0.16 })));
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.y = -1.08;
+    ground.receiveShadow = true;
+    this.scene.add(ground);
+  }
+
+  private buildTable() {
+    const th = this.theme;
+    this.mat.plinth = toon(th.plinth);
+    this.mat.frame = toon(th.frame);
+    this.mat.pad = toon(th.pad);
+    this.mat.well = toon("#ffffff", feltTex(th.felt));
+    this.mat.flag = toon("#ffffff", flagTex(th.flag));
+    const plinth = new THREE.Mesh(new RoundedBoxGeometry(11.5, 0.42, 12.9, 3, 0.16), this.mat.plinth);
+    plinth.position.set(0, -0.87, 0.7);
+    const frame = new THREE.Mesh(new RoundedBoxGeometry(10.9, 0.6, 12.3, 3, 0.14), this.mat.frame);
+    frame.position.set(0, -0.44, 0.7);
+    for (const m of [plinth, frame]) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+
+    // 100 separate tiles so each one can react when a token lands on it.
+    this.tiles = new THREE.InstancedMesh(new RoundedBoxGeometry(0.92, 0.26, 0.92, 2, 0.06), toon("#ffffff"), 100);
+    this.tiles.castShadow = true;
+    this.tiles.receiveShadow = true;
+    const m = new THREE.Matrix4();
+    for (let sq = 1; sq <= 100; sq++) {
+      const p = sqPos(sq);
+      m.makeTranslation(p.x, -0.13, p.z);
+      this.tiles.setMatrixAt(sq - 1, m);
+    }
+    this.paintTiles();
+
+    // Numbers are painted on a transparent sheet that lies on the tile tops.
+    this.numbers = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+    const sheet = fxOnly(new THREE.Mesh(new THREE.PlaneGeometry(10, 10), this.numbers));
+    sheet.rotation.x = -Math.PI / 2;
+    sheet.position.y = 0.004;
+    this.paintNumbers();
+    document.fonts?.load('400 60px "Bungee"').then(() => {
+      if (!this.disposed) {
+        this.paintNumbers();
+        this.requestRender();
+      }
+    });
+
+    // Front lip: start pad and dice well.
+    const pad = new THREE.Mesh(new RoundedBoxGeometry(4.5, 0.26, 1.05, 2, 0.08), this.mat.pad);
+    pad.position.set(-3.0, -0.13, START_Z);
+    const well = new THREE.Mesh(new RoundedBoxGeometry(4.5, 0.08, 1.05, 2, 0.04), this.mat.well);
+    well.position.set(3.0, -0.14, START_Z);
+    for (const o of [pad, well]) o.receiveShadow = true;
+    pad.castShadow = true;
+
+    const label = fxOnly(
+      new THREE.Mesh(
+        new THREE.PlaneGeometry(4.3, 0.9),
+        new THREE.MeshBasicMaterial({
+          transparent: true,
+          depthWrite: false,
+          map: canvasTex(860, 180, (g) => {
+            g.fillStyle = "rgba(27,23,18,0.55)";
+            g.font = '400 54px "Bungee", sans-serif';
+            g.textAlign = "right";
+            g.textBaseline = "middle";
+            g.fillText("START ▸", 840, 92);
+          }),
+        }),
+      ),
+    );
+    label.rotation.x = -Math.PI / 2;
+    label.position.set(-3.0, 0.004, START_Z);
+
+    // Finish flag on 100.
+    const flag = new THREE.Group();
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 10), toon("#ffffff"));
+    pole.position.y = 0.62;
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.4, 6, 1), this.mat.flag);
+    this.mat.flag.side = THREE.DoubleSide;
+    // a little ripple baked into the cloth
+    const cp = cloth.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < cp.count; i++) cp.setZ(i, Math.sin((cp.getX(i) + 0.31) * 9) * 0.04);
+    cloth.geometry.computeVertexNormals();
+    cloth.position.set(0.31, 1.03, 0);
+    flag.add(pole, cloth);
+    flag.traverse((o) => (o.castShadow = true));
+    const f = sqPos(100);
+    flag.position.set(f.x - 0.32, 0, f.z - 0.32);
+    flag.rotation.y = -Math.PI / 5;
+
+    this.scene.add(plinth, frame, this.tiles, sheet, pad, well, label, flag);
+  }
+
+  private paintNumbers() {
+    const N = 2048;
+    const cell = N / 10;
+    const tex = canvasTex(N, N, (g) => {
+      g.textBaseline = "top";
+      for (let sq = 1; sq <= 100; sq++) {
+        const { row, col } = squareToCell(sq);
+        const x = col * cell;
+        const y = (9 - row) * cell;
+        if (sq === 100) {
+          g.fillStyle = PAL.ink;
+          g.font = '400 64px "Bungee", sans-serif';
+          g.textAlign = "center";
+          g.fillText("100", x + cell / 2, y + cell - 86);
+          continue;
+        }
+        g.fillStyle = "rgba(27,23,18,0.8)";
+        g.font = '400 60px "Bungee", sans-serif';
+        g.textAlign = "left";
+        g.fillText(String(sq), x + 18, y + 14);
+        // a little printed motif on some squares, so each theme feels like its own set
+        if ((sq * 7) % 5 === 0 && !this.board?.ladders.some(([f]) => f === sq) && !this.board?.snakes.some(([f]) => f === sq)) {
+          drawMotif(g, this.theme.motif, x + cell * 0.68, y + cell * 0.7, cell * 0.17);
+        }
+      }
+    });
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.numbers.map?.dispose();
+    this.numbers.map = tex;
+    this.numbers.needsUpdate = true;
+  }
+
+  private buildDie() {
+    const faces = [3, 4, 1, 6, 2, 5]; // BoxGeometry group order: +x -x +y -y +z -z
+    const pips: Record<number, [number, number][]> = {
+      1: [[0.5, 0.5]],
+      2: [[0.27, 0.27], [0.73, 0.73]],
+      3: [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+      4: [[0.28, 0.28], [0.72, 0.28], [0.28, 0.72], [0.72, 0.72]],
+      5: [[0.26, 0.26], [0.74, 0.26], [0.5, 0.5], [0.26, 0.74], [0.74, 0.74]],
+      6: [[0.28, 0.24], [0.28, 0.5], [0.28, 0.76], [0.72, 0.24], [0.72, 0.5], [0.72, 0.76]],
+    };
+    const mats = faces.map((v) =>
+      toon(
+        "#ffffff",
+        canvasTex(128, 128, (g) => {
+          g.fillStyle = PAL.cream;
+          g.fillRect(0, 0, 128, 128);
+          g.fillStyle = v === 1 ? "#E8462B" : PAL.ink;
+          for (const [x, y] of pips[v]) {
+            g.beginPath();
+            g.arc(x * 128, y * 128, v === 1 ? 17 : 11.5, 0, Math.PI * 2);
+            g.fill();
+          }
+        }),
+      ),
+    );
+    this.die = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.5, 0.5, 4, 0.09), mats);
+    this.die.castShadow = true;
+    this.die.userData.faces = faces;
+    this.die.position.copy(DIE_REST);
+    this.die.quaternion.copy(this.dieQuat(5, 0.4));
+    this.scene.add(this.die);
+  }
+
+  private dieQuat(value: number, yaw: number) {
+    const normals = [
+      new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 1, 0),
+      new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1),
+    ];
+    const n = normals[(this.die.userData.faces as number[]).indexOf(value)];
+    const q = new THREE.Quaternion().setFromUnitVectors(n, UP);
+    return new THREE.Quaternion().setFromAxisAngle(UP, yaw).multiply(q);
+  }
+
+  private buildFx() {
+    for (let i = 0; i < 10; i++) {
+      const ring = fxOnly(
+        new THREE.Mesh(new THREE.RingGeometry(0.2, 0.3, 40), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false })),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.visible = false;
+      this.dust.push(ring);
+      this.scene.add(ring);
+    }
+    const COUNT = 180;
+    this.confetti = fxOnly(
+      new THREE.InstancedMesh(new THREE.PlaneGeometry(0.1, 0.17), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), COUNT),
+    );
+    this.confetti.visible = false;
+    this.confetti.frustumCulled = false;
+    for (let i = 0; i < COUNT; i++) {
+      this.confettiState.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3() });
+      this.confetti.setColorAt(i, new THREE.Color("#ffffff"));
+    }
+    this.scene.add(this.confetti);
+  }
+
+  // ================================================================ board props
+
+  setTheme(theme: Theme) {
+    if (theme === this.theme) return;
+    this.theme = theme;
+    this.ink.bg.set(theme.bg);
+    this.mat.plinth.color.set(theme.plinth);
+    this.mat.frame.color.set(theme.frame);
+    this.mat.pad.color.set(theme.pad);
+    this.mat.well.map?.dispose();
+    this.mat.well.map = feltTex(theme.felt);
+    this.mat.flag.map?.dispose();
+    this.mat.flag.map = flagTex(theme.flag);
+    this.mat.well.needsUpdate = this.mat.flag.needsUpdate = true;
+    this.paintTiles();
+    if (this.board) this.setBoard(this.board);
+    else this.paintNumbers();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.requestRender();
+  }
+
+  private paintTiles() {
+    const th = this.theme;
+    for (let sq = 1; sq <= 100; sq++) {
+      const { row, col } = squareToCell(sq);
+      const c = new THREE.Color(sq === 100 ? th.gold : (row + col) % 2 === 0 ? th.light : th.bands[Math.floor(row / 2)]);
+      this.tileBase[sq - 1] = c;
+      this.tiles.setColorAt(sq - 1, c);
+    }
+    if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
+  }
+
+  setBoard(board: BoardLayout) {
+    this.board = board;
+    this.paintNumbers();
+    disposeTree(this.props);
+    this.ladders.clear();
+    this.snakes.clear();
+    board.ladders.forEach(([f, t]) => this.addLadder(f, t));
+    // Snakes lie flat on the board and never touch (the layouts guarantee room for that). Long
+    // snakes go down first and get the widest curves; each later one picks the liveliest curve
+    // that still keeps clear of everything already placed, ladder feet included.
+    const placed: Footprint[] = board.ladders.flat().map((sq) => {
+      const p = sqPos(sq);
+      return { x: p.x, z: p.z, top: 0, r: 0.24 };
+    });
+    const order = board.snakes.map((_, i) => i);
+    const span = ([f, t]: [number, number]) => sqPos(f).distanceTo(sqPos(t));
+    order.sort((a, b) => span(board.snakes[b]) - span(board.snakes[a]));
+    this.ground = [];
+    for (const i of order) {
+      const lies = this.addSnake(board.snakes[i][0], board.snakes[i][1], i, placed);
+      placed.push(...lies);
+      this.ground.push(...lies);
+    }
+    // Frame the square under each head in that snake's colour and tint it lightly, so it's
+    // plain which square bites.
+    this.paintTiles();
+    board.snakes.forEach(([h], i) => {
+      const color = this.theme.snakes[i % this.theme.snakes.length].base;
+      const c = this.tileBase[h - 1].clone().lerp(new THREE.Color(color), 0.22);
+      this.tileBase[h - 1] = c;
+      this.tiles.setColorAt(h - 1, c);
+      const frame = new THREE.Mesh(TILE_FRAME.clone(), toon(color)); // props are disposed on rebuild
+      frame.position.copy(sqPos(h)).setY(0.002);
+      frame.receiveShadow = true;
+      this.props.add(frame);
+    });
+    if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
+    this.requestRender();
+  }
+
+  private addLadder(from: number, to: number) {
+    const A = sqPos(from);
+    const B = sqPos(to);
+    const flat = B.clone().sub(A);
+    const L = flat.length();
+    const dir = flat.clone().normalize();
+    const perp = new THREE.Vector3(-dir.z, 0, dir.x);
+    const H = Math.min(0.45 + L * 0.24, 1.55);
+    const center = new THREE.CubicBezierCurve3(
+      A.clone().setY(0.02),
+      A.clone().addScaledVector(dir, L * 0.1).setY(H * 1.3),
+      B.clone().addScaledVector(dir, -L * 0.1).setY(H * 1.3),
+      B.clone().setY(0.02),
+    );
+    const arc = center.getLength();
+    const half = 0.21;
+
+    const th = this.theme;
+    const railTex = railTexture(th.railStyle, th.rail);
+    railTex.repeat.set(Math.max(2, Math.round(arc * (th.railStyle === "candy" ? 3.2 : 1.4))), 1);
+    const railMat = toon("#ffffff", railTex);
+    const rungMat = toon(th.railStyle === "bamboo" ? th.rail : th.rung);
+    const footMat = toon(th.rail);
+    const g = new THREE.Group();
+    for (const s of [-1, 1]) {
+      const off = perp.clone().multiplyScalar(half * s);
+      const rail = new THREE.CatmullRomCurve3(
+        Array.from({ length: 33 }, (_, i) => center.getPointAt(i / 32).add(off)),
+      );
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(rail, 72, 0.058, 8), railMat);
+      g.add(mesh);
+      for (const end of [0, 1]) {
+        const foot = new THREE.Mesh(new RoundedBoxGeometry(0.17, 0.1, 0.17, 1, 0.03), footMat);
+        foot.position.copy(center.getPointAt(end).add(off)).setY(0.04);
+        g.add(foot);
+      }
+    }
+    const rungs = Math.max(3, Math.round(arc / 0.3));
+    const rungGeo = new THREE.CylinderGeometry(0.034, 0.034, half * 2, 8);
+    rungGeo.rotateZ(Math.PI / 2);
+    const yaw = Math.atan2(-perp.z, perp.x);
+    for (let k = 1; k < rungs; k++) {
+      const rung = new THREE.Mesh(rungGeo, rungMat);
+      rung.position.copy(center.getPointAt(k / rungs));
+      rung.rotation.y = yaw;
+      g.add(rung);
+    }
+    g.traverse((o) => {
+      o.castShadow = true;
+    });
+    this.props.add(g);
+    this.ladders.set(from, { path: { at: (u) => center.getPointAt(clamp01(u)).add(new THREE.Vector3(0, 0.03, 0)), length: arc }, rungs });
+  }
+
+  /** Height of whatever lies on the board at p (a snake's back or head), so pawns stand on top. */
+  private groundAt(p: THREE.Vector3) {
+    let y = 0;
+    for (const g of this.ground) if (Math.hypot(p.x - g.x, p.z - g.z) < g.r + 0.1) y = Math.max(y, g.top);
+    return y;
+  }
+  private onGround(p: THREE.Vector3) {
+    p.y = this.groundAt(p);
+    return p;
+  }
+
+  private addSnake(head: number, tail: number, index: number, placed: Footprint[]): Footprint[] {
+    const style = this.theme.skin;
+    const pal = this.theme.snakes[index % this.theme.snakes.length];
+    const A = sqPos(head);
+    const B = sqPos(tail);
+    const dir = B.clone().sub(A).normalize();
+    const perp = new THREE.Vector3(-dir.z, 0, dir.x);
+    // The head is centred on its square; the body starts just behind it and ends on the tail square.
+    const P0 = A.clone().addScaledVector(dir, HEAD_CENTRE);
+    const L = P0.distanceTo(B);
+    const waves = Math.max(1, Math.round(L / 1.9)) + 0.5;
+    const ss = THREE.MathUtils.smoothstep;
+    // Body profile: a slimmer neck, full through the middle, then a long taper to a sharp tip.
+    const R = 0.22;
+    const radius = (t: number) => R * (0.78 + 0.22 * ss(t, 0, 0.12)) * (1 - 0.3 * ss(t, 0.3, 0.8)) * Math.pow(1 - ss(t, 0.7, 1), 0.85);
+    const BELLY = 0.7; // the underside is flat, so the whole body rests on the board
+
+    // The curve starts straight, so the head lies along the board, and calms down at the tail.
+    const n = Math.max(30, Math.round(L * 14));
+    const env = (t: number) => ss(t, 0, 0.22) * (1 - 0.35 * ss(t, 0.8, 1));
+    const path = (amp: number) =>
+      Array.from({ length: n + 1 }, (_, i) => {
+        const t = i / n;
+        const side = Math.sin(t * Math.PI * waves) * amp * env(t);
+        return P0.clone().lerp(B, t).addScaledVector(perp, side).setY(radius(t) * BELLY);
+      });
+    const clear = (pts: THREE.Vector3[]) =>
+      pts.every((p, i) => placed.every((o) => Math.hypot(p.x - o.x, p.z - o.z) - radius(i / n) * 1.14 - o.r > 0.07));
+    const maxAmp = Math.min(0.4, 0.14 + L * 0.045);
+    let pts = path(0);
+    pick: for (const k of [1, 0.8, 0.6, 0.42, 0.26, 0.12]) {
+      for (const sign of index % 2 ? [1, -1] : [-1, 1]) {
+        const cand = path(maxAmp * k * sign);
+        if (clear(cand)) {
+          pts = cand;
+          break pick;
+        }
+      }
+    }
+    const fwd = dir.clone().negate();
+    const spine = new THREE.CatmullRomCurve3(pts, false, "centripetal");
+    const length = spine.getLength();
+
+    // Our own tube instead of TubeGeometry: the frame is kept level, so v = 0 is always the
+    // snake's back and v = 0.5 its belly. Patterns stay on top and the belly stays underneath.
+    const segs = Math.round(L * 36) + 60;
+    const radial = 18;
+    const TILE = 0.9; // world units of body per texture repeat
+    const posArr: number[] = [];
+    const uvArr: number[] = [];
+    const idx: number[] = [];
+    const side = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const prevSide = new THREE.Vector3(1, 0, 0);
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      const c = spine.getPointAt(t);
+      const T = spine.getTangentAt(t);
+      side.crossVectors(T, UP);
+      if (side.lengthSq() < 1e-6) side.copy(prevSide);
+      side.normalize();
+      prevSide.copy(side);
+      up.crossVectors(side, T).normalize();
+      const r = radius(t);
+      for (let j = 0; j <= radial; j++) {
+        const th = (j / radial) * Math.PI * 2;
+        const x = Math.sin(th) * r * 1.14;
+        const y = Math.max(Math.cos(th) * r, -BELLY * r);
+        posArr.push(c.x + side.x * x + up.x * y, c.y + side.y * x + up.y * y, c.z + side.z * x + up.z * y);
+        uvArr.push((t * length) / TILE, j / radial);
+      }
+    }
+    for (let i = 0; i < segs; i++) {
+      for (let j = 0; j < radial; j++) {
+        const a = i * (radial + 1) + j;
+        const b2 = a + radial + 1;
+        idx.push(a, a + 1, b2, b2, a + 1, b2 + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(posArr, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvArr, 2));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+
+    const skin = skinTexture(style, pal.base, pal.band);
+    skin.wrapS = THREE.RepeatWrapping;
+    skin.anisotropy = 4;
+    const body = new THREE.Mesh(geo, toon("#ffffff", skin));
+    body.castShadow = true;
+    body.receiveShadow = true;
+
+    // The head's back ring sits on the end of the neck, so the two read as one animal.
+    const p0 = spine.getPointAt(0);
+    const { group: headG, tongue, jaw } = snakeHead(style, pal.base, pal.band);
+    headG.position.copy(p0);
+    headG.lookAt(p0.clone().add(fwd));
+    headG.updateMatrixWorld();
+
+    this.props.add(body, headG);
+    this.snakes.set(head, {
+      head: headG,
+      restQuat: headG.quaternion.clone(),
+      tongue,
+      jaw,
+      forward: fwd,
+      rest: headG.position.clone(),
+      path: {
+        at: (u) => {
+          const t = clamp01(u);
+          return spine.getPointAt(t).add(new THREE.Vector3(0, radius(t) + 0.02, 0));
+        },
+        length,
+      },
+    });
+
+    // Report where this snake lies: for snakes placed after it, and for pawns to stand on.
+    const out: Footprint[] = [];
+    const samples = Math.max(40, Math.round(length / 0.08));
+    for (let k = 0; k <= samples; k++) {
+      const t = k / samples;
+      const c = spine.getPointAt(t);
+      out.push({ x: c.x, z: c.z, top: c.y + radius(t), r: radius(t) * 1.14 });
+    }
+    for (const z of [-0.06, 0.08, 0.22, 0.36, 0.5]) {
+      const c = p0.clone().addScaledVector(fwd, z);
+      out.push({ x: c.x, z: c.z, top: p0.y + 0.2, r: 0.26 });
+    }
+    return out;
+  }
+
+  // ================================================================ tokens
+
+  setPlayers(players: Player[], positions: number[]) {
+    for (const t of this.tokens) {
+      this.scene.remove(t);
+      disposeTree(t);
+    }
+    this.players = players;
+    this.positions = positions.slice();
+    this.tokens = players.map((p) => makeToken(p.color, p.mark as Mark));
+    this.tokens.forEach((t) => this.scene.add(t));
+    this.tokens.forEach((t, i) => t.position.copy(this.slot(i)));
+    this.activeIndex = -1;
+    this.marker.visible = false;
+    this.requestRender();
+  }
+
+  setPositions(positions: number[], animate = true) {
+    this.positions = positions.slice();
+    return Promise.all(
+      this.tokens.map((tok, i) => {
+        const to = this.slot(i);
+        const from = tok.position.clone();
+        if (!animate || from.distanceTo(to) < 0.001) {
+          tok.position.copy(to);
+          return Promise.resolve();
+        }
+        return this.tween(240, easeOut, (t) => tok.position.lerpVectors(from, to, t));
+      }),
+    );
+  }
+
+  private slot(i: number, positions = this.positions): THREE.Vector3 {
+    const sq = positions[i];
+    if (sq <= 0) return startPos(i);
+    const sharing = positions.map((p, j) => (p === sq ? j : -1)).filter((j) => j >= 0);
+    const [ox, oz] = SLOT_OFFSETS[sharing.length - 1][sharing.indexOf(i)];
+    return this.onGround(sqPos(sq).add(new THREE.Vector3(ox, 0, oz)));
+  }
+
+  setActive(i: number) {
+    this.activeIndex = i;
+    const tok = this.tokens[i];
+    this.marker.visible = !!tok;
+    if (!tok) return;
+    (this.marker.material as THREE.MeshToonMaterial).color.set(this.players[i].color);
+    this.hello(tok);
+    this.requestRender();
+  }
+
+  private hello(tok: THREE.Group) {
+    const rig = tok.userData.rig as THREE.Group;
+    this.tween(460, linear, (t) => {
+      rig.position.y = Math.sin(Math.PI * t) * 0.3;
+      rig.rotation.y = easeInOut(t) * Math.PI * 2;
+    });
+  }
+
+  // ================================================================ dice
+
+  /** Throws the 3D die into the well and settles it on `value`. */
+  throwDie(value: number, onBounce?: (strength: number) => void) {
+    this.rattling = false;
+    const end = DIE_REST.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0, (Math.random() - 0.5) * 0.25));
+    // Always thrown from the viewer's side of the table.
+    const toCam = new THREE.Vector3(Math.sin(this.az), 0, Math.cos(this.az));
+    const right = new THREE.Vector3(Math.cos(this.az), 0, -Math.sin(this.az));
+    const start = end.clone().addScaledVector(toCam, 1.6).addScaledVector(right, -1.4).setY(3.2);
+    const finalQ = this.dieQuat(value, Math.random() * Math.PI * 2);
+    const axis = new THREE.Vector3(Math.random() - 0.5, 0.2, Math.random() - 0.5).normalize();
+    const spin = Math.PI * (5 + Math.random() * 2);
+    const contacts = [0.3, 0.56, 0.74, 0.85];
+    const strengths = [1, 0.55, 0.25, 0.1];
+    let next = 0;
+    const height = (t: number) => {
+      if (t < 0.3) return 3.05 * (1 - (t / 0.3) ** 2);
+      const arcs: [number, number, number][] = [[0.3, 0.56, 0.6], [0.56, 0.74, 0.22], [0.74, 0.85, 0.07]];
+      for (const [a, b, h] of arcs) if (t < b) {
+        const k = (t - a) / (b - a);
+        return 4 * h * k * (1 - k);
+      }
+      return 0;
+    };
+    const q = new THREE.Quaternion();
+    return this.tween(1050 * Math.max(this.speed, 0.5), linear, (t) => {
+      const e = easeOut(Math.min(1, t * 1.15));
+      this.die.position.lerpVectors(start, end, e);
+      this.die.position.y = end.y + height(t);
+      q.setFromAxisAngle(axis, spin * Math.pow(1 - t, 1.7));
+      this.die.quaternion.copy(finalQ).premultiply(q);
+      while (next < contacts.length && t >= contacts[next]) {
+        onBounce?.(strengths[next]);
+        if (next === 0) this.puff(new THREE.Vector3(this.die.position.x, -0.09, this.die.position.z), "#ffffff", 0.9);
+        next++;
+      }
+    }).then(() => {
+      this.die.position.copy(end);
+      this.die.quaternion.copy(finalQ);
+    });
+  }
+
+  /** Shake the die in the tray while the player holds Roll. Throwing stops it. */
+  holdDie() {
+    if (this.rattling) return;
+    this.rattling = true;
+    const base = this.die.position.clone();
+    const q0 = this.die.quaternion.clone();
+    const q = new THREE.Quaternion();
+    const axis = new THREE.Vector3();
+    const tick = () => {
+      if (!this.rattling || this.disposed) return;
+      axis.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+      const lift = 0.06 + Math.random() * 0.1;
+      const dx = (Math.random() - 0.5) * 0.14;
+      this.tween(95, linear, (t) => {
+        if (!this.rattling) return;
+        this.die.position.set(base.x + dx * t, base.y + Math.sin(Math.PI * t) * lift, base.z);
+        this.die.quaternion.copy(q0).premultiply(q.setFromAxisAngle(axis, Math.sin(Math.PI * t) * 0.5));
+      }).then(tick);
+    };
+    tick();
+  }
+
+  /** Floating text over a square: "+21", "SIX!". Lives in a DOM layer over the canvas. */
+  callout(text: string, square: number, tone: "good" | "bad" | "gold" | "info" = "info", sub?: string) {
+    const at = square > 0 ? sqPos(square) : startPos(1);
+    at.y += 1.1;
+    this.updateCamera();
+    at.project(this.camera);
+    const W = this.host.clientWidth;
+    const H = this.host.clientHeight;
+    const el = document.createElement("div");
+    el.className = `callout callout-${tone}`;
+    el.style.left = `${((at.x + 1) / 2) * W}px`;
+    el.style.top = `${((1 - at.y) / 2) * H}px`;
+    el.innerHTML = `<b></b>${sub ? "<small></small>" : ""}`;
+    el.querySelector("b")!.textContent = text;
+    if (sub) el.querySelector("small")!.textContent = sub;
+    el.addEventListener("animationend", () => el.remove());
+    this.overlay.appendChild(el);
+  }
+
+  /** A short camera jolt (snake bites, big landings). */
+  shake(power = 1) {
+    if (this.reduced) return;
+    this.tween(420, linear, (t) => {
+      this.shakeAmp = 16 * power * (1 - t) ** 2;
+    }).then(() => (this.shakeAmp = 0));
+  }
+
+  // ================================================================ moves
+
+  async playMove(r: MoveResult, hooks: MoveHooks = {}) {
+    const tok = this.tokens[r.player];
+    if (!tok) return;
+    const color = this.players[r.player].color;
+
+    // Anyone left behind on the old square spreads back out.
+    const without = this.positions.slice();
+    without[r.player] = -999;
+    this.tokens.forEach((t, j) => {
+      if (j !== r.player && without[j] === r.from && r.from > 0) {
+        const a = t.position.clone();
+        const b = this.slot(j, without);
+        this.tween(220, easeOut, (k) => t.position.lerpVectors(a, b, k));
+      }
+    });
+
+    for (let i = 0; i < r.hops.length; i++) {
+      const sq = r.hops[i];
+      const last = i === r.hops.length - 1;
+      const step = hooks.onStep?.(i, sq);
+      await this.hop(tok, this.onGround(sqPos(sq)), 0.55, 230, last);
+      this.flashTile(sq, color);
+      this.pressTile(sq, last ? 0.09 : 0.05);
+      this.puff(sqPos(sq), last ? color : "#ffffff", last ? 1.5 : 0.8);
+      hooks.onHop?.(i, sq);
+      if (step) await step;
+    }
+    hooks.onLand?.();
+
+    if (r.jump?.kind === "ladder") {
+      const rig = this.ladders.get(r.jump.from);
+      if (rig) {
+        await this.wait(140);
+        hooks.onJump?.("ladder");
+        const steps = Math.min(rig.rungs, 12);
+        for (let k = 0; k < steps; k++) {
+          const a = rig.path.at(k / steps);
+          const b = rig.path.at((k + 1) / steps);
+          await this.tween(Math.max(70, 420 / steps + 50) * this.speed, linear, (t) => {
+            tok.position.lerpVectors(a, b, t);
+            tok.position.y += Math.sin(Math.PI * t) * 0.14;
+          });
+          hooks.onRung?.(k);
+        }
+        await this.hop(tok, this.onGround(sqPos(r.jump.to)), 0.6, 260, true);
+        this.pressTile(r.jump.to, 0.1);
+        this.puff(sqPos(r.jump.to), color, 1.8);
+        hooks.onJumpEnd?.("ladder");
+      }
+    } else if (r.jump?.kind === "snake") {
+      const rig = this.snakes.get(r.jump.from);
+      if (rig) {
+        await this.wait(120);
+        hooks.onJump?.("snake");
+        await this.bite(rig, tok, hooks);
+        const dur = (650 + rig.path.length * 130) * this.speed;
+        const body = tok.userData.rig as THREE.Group;
+        await this.tween(dur, linear, (t) => {
+          const u = easeIn(t) * 0.75 + t * 0.25;
+          tok.position.copy(rig.path.at(u));
+          body.rotation.y = u * Math.PI * 6;
+          body.rotation.z = Math.sin(u * Math.PI * 8) * 0.18;
+        });
+        body.rotation.set(0, 0, 0);
+        await this.hop(tok, this.onGround(sqPos(r.jump.to)), 0.35, 200, true);
+        this.pressTile(r.jump.to, 0.1);
+        this.puff(sqPos(r.jump.to), "#ffffff", 1.6);
+        hooks.onJumpEnd?.("snake");
+      }
+    }
+
+    const next = this.positions.slice();
+    next[r.player] = r.final;
+    await this.setPositions(next, true);
+  }
+
+  private async hop(tok: THREE.Group, to: THREE.Vector3, height: number, ms: number, heavy: boolean) {
+    const rig = tok.userData.rig as THREE.Group;
+    const from = tok.position.clone();
+    const dir = to.clone().sub(from).setY(0);
+    const tiltAxis = dir.lengthSq() > 1e-6 ? new THREE.Vector3(dir.z, 0, -dir.x).normalize() : new THREE.Vector3(1, 0, 0);
+    const h = height + Math.min(dir.length(), 3) * 0.12;
+    // anticipation
+    await this.tween(55 * this.speed, easeOut, (t) => rig.scale.set(1 + 0.12 * t, 1 - 0.2 * t, 1 + 0.12 * t));
+    await this.tween(ms * this.speed, linear, (t) => {
+      const e = easeInOut(t);
+      tok.position.set(
+        THREE.MathUtils.lerp(from.x, to.x, e),
+        THREE.MathUtils.lerp(from.y, to.y, t) + 4 * h * t * (1 - t),
+        THREE.MathUtils.lerp(from.z, to.z, e),
+      );
+      const s = Math.sin(Math.PI * t);
+      rig.scale.set(1 - 0.08 * s, 1 + 0.16 * s, 1 - 0.08 * s);
+      rig.quaternion.setFromAxisAngle(tiltAxis, -0.22 * Math.sin(Math.PI * 2 * t) * 0.5);
+      if (tok === this.tokens[this.activeIndex]) this.requestRender();
+    });
+    rig.quaternion.identity();
+    // landing squash, then let it wobble out without blocking the next hop
+    const amt = heavy ? 0.26 : 0.16;
+    this.tween((heavy ? 420 : 260) * Math.max(this.speed, 0.5), linear, (t) => {
+      const w = wobble(t) * amt;
+      rig.scale.set(1 + w, 1 - w, 1 + w);
+    }).then(() => rig.scale.set(1, 1, 1));
+    if (heavy) await this.wait(110);
+  }
+
+  private async bite(s: SnakeRig, tok: THREE.Group, hooks: MoveHooks) {
+    // The head lies on the board with the pawn standing on it. The skull lifts open while the
+    // lower jaw stays down on the board, the tongue flicks out, the pawn is tossed up a little.
+    const pitch = new THREE.Quaternion();
+    const y0 = tok.position.y;
+    const strike = (t: number) => {
+      s.head.quaternion.copy(s.restQuat).multiply(pitch.setFromAxisAngle(AXIS_X, -0.42 * t));
+      s.head.scale.setScalar(HEAD_SCALE * (1 + 0.1 * t));
+      s.jaw.rotation.x = 0.42 * t;
+      s.tongue.scale.setScalar(Math.max(0.001, t));
+      tok.position.y = y0 + 0.16 * t;
+    };
+    await this.tween(150 * this.speed, easeOut, strike);
+    hooks.onBite?.();
+    this.pressTile(this.positions[this.tokens.indexOf(tok)] || 1, 0);
+    const rig = tok.userData.rig as THREE.Group;
+    this.tween(300, linear, (t) => rig.rotation.set(Math.sin(t * Math.PI * 5) * 0.3 * (1 - t), 0, 0));
+    await this.tween(260 * this.speed, easeInOut, (t) => strike(1 - t));
+  }
+
+  nudge(i: number) {
+    const tok = this.tokens[i];
+    if (!tok) return Promise.resolve();
+    const rig = tok.userData.rig as THREE.Group;
+    return this.tween(420, linear, (t) => {
+      rig.rotation.z = Math.sin(t * Math.PI * 6) * 0.22 * (1 - t);
+    });
+  }
+
+  async celebrate(i: number) {
+    const tok = this.tokens[i];
+    if (!tok) return;
+    const rig = tok.userData.rig as THREE.Group;
+    this.marker.visible = false;
+    this.burstConfetti(tok.position.clone().setY(0.6), this.players.map((p) => p.color));
+    for (let k = 0; k < 2; k++) {
+      await this.tween(620, linear, (t) => {
+        rig.position.y = Math.sin(Math.PI * t) * 1.1;
+        rig.rotation.y = easeInOut(t) * Math.PI * 2;
+        const s = Math.sin(Math.PI * t);
+        rig.scale.set(1 - 0.1 * s, 1 + 0.2 * s, 1 - 0.1 * s);
+      });
+      this.puff(tok.position.clone(), this.players[i].color, 2);
+    }
+    rig.rotation.set(0, 0, 0);
+    rig.scale.set(1, 1, 1);
+  }
+
+  // ================================================================ tile + fx helpers
+
+  private pressTile(sq: number, depth: number) {
+    if (sq < 1 || sq > 100 || depth <= 0) return;
+    const p = sqPos(sq);
+    const m = new THREE.Matrix4();
+    this.tween(380, linear, (t) => {
+      const y = -0.13 - depth * Math.sin(Math.min(1, t * 3) * Math.PI * 0.5) * (1 - t) - wobble(t) * depth * 0.3;
+      m.makeTranslation(p.x, y, p.z);
+      this.tiles.setMatrixAt(sq - 1, m);
+      this.tiles.instanceMatrix.needsUpdate = true;
+    });
+  }
+
+  private flashTile(sq: number, color: string) {
+    if (sq < 1 || sq > 100) return;
+    const base = this.tileBase[sq - 1];
+    const hit = new THREE.Color(color);
+    const c = new THREE.Color();
+    this.tween(520, linear, (t) => {
+      c.copy(base).lerp(hit, 0.55 * (1 - t));
+      this.tiles.setColorAt(sq - 1, c);
+      this.tiles.instanceColor!.needsUpdate = true;
+    });
+  }
+
+  private puff(at: THREE.Vector3, color: string, size: number) {
+    const ring = this.dust.find((d) => !d.visible) ?? this.dust[0];
+    const mat = ring.material as THREE.MeshBasicMaterial;
+    mat.color.set(color);
+    ring.visible = true;
+    ring.position.set(at.x, 0.02 + Math.max(0, at.y - 0.02), at.z);
+    this.tween(420, easeOut, (t) => {
+      ring.scale.setScalar(0.6 + t * size);
+      mat.opacity = 0.85 * (1 - t);
+    }).then(() => (ring.visible = false));
+  }
+
+  private burstConfetti(origin: THREE.Vector3, colors: string[]) {
+    const palette = [...colors, PAL.gold, "#ffffff", PAL.ink];
+    const c = new THREE.Color();
+    this.confettiState.forEach((s, i) => {
+      s.p.copy(origin);
+      const a = Math.random() * Math.PI * 2;
+      const sp = 1.2 + Math.random() * 2.6;
+      s.v.set(Math.cos(a) * sp, 4 + Math.random() * 4, Math.sin(a) * sp);
+      s.r.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      s.w.set(Math.random() * 12 - 6, Math.random() * 12 - 6, Math.random() * 12 - 6);
+      this.confetti.setColorAt(i, c.set(palette[i % palette.length]));
+    });
+    this.confetti.instanceColor!.needsUpdate = true;
+    this.confetti.visible = true;
+    this.confettiUntil = performance.now() + 3200;
+    this.requestRender();
+  }
+
+  private stepConfetti(dt: number) {
+    if (!this.confetti.visible) return false;
+    if (performance.now() > this.confettiUntil) {
+      this.confetti.visible = false;
+      return false;
+    }
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const one = new THREE.Vector3(1, 1, 1);
+    this.confettiState.forEach((s, i) => {
+      s.v.y -= 9 * dt;
+      s.v.multiplyScalar(1 - 1.4 * dt);
+      s.p.addScaledVector(s.v, dt);
+      if (s.p.y < 0.03) {
+        s.p.y = 0.03;
+        s.v.set(0, 0, 0);
+      } else {
+        s.r.x += s.w.x * dt;
+        s.r.y += s.w.y * dt;
+        s.r.z += s.w.z * dt;
+      }
+      m.compose(s.p, q.setFromEuler(s.r), one);
+      this.confetti.setMatrixAt(i, m);
+    });
+    this.confetti.instanceMatrix.needsUpdate = true;
+    return true;
+  }
+
+  // ================================================================ camera + view
+
+  setAttract(on: boolean) {
+    this.attract = on && !this.reduced;
+    this.requestRender();
+  }
+
+  setView(mode: ViewMode) {
+    this.mode = mode;
+    const from = this.el;
+    const to = mode === "top" ? TOP_EL : ISO_EL;
+    this.tween(650, easeInOut, (t) => {
+      this.el = THREE.MathUtils.lerp(from, to, t);
+    });
+  }
+
+  /** Rotate the table a quarter turn, smoothly. */
+  rotateBy(dir: 1 | -1) {
+    this.vaz = 0;
+    const from = this.az;
+    const to = Math.round((this.az + (dir * Math.PI) / 2) / (Math.PI / 4)) * (Math.PI / 4);
+    this.tween(620, easeInOut, (t) => {
+      this.az = THREE.MathUtils.lerp(from, to, t);
+    });
+  }
+
+  /** Back to a clean angle. `front` turns all the way to the side with the Start pad. */
+  resetView(front = false) {
+    const a = { az: this.az, el: this.el, z: this.zoom };
+    const q = Math.PI / 4;
+    const target = front
+      ? -q + Math.PI * 2 * Math.round((this.az + q) / (Math.PI * 2))
+      : Math.round(this.az / (Math.PI / 2)) * (Math.PI / 2) - q;
+    this.vaz = 0;
+    this.tween(600, easeInOut, (t) => {
+      this.az = THREE.MathUtils.lerp(a.az, target, t);
+      this.el = THREE.MathUtils.lerp(a.el, this.mode === "top" ? TOP_EL : ISO_EL, t);
+      this.zoom = THREE.MathUtils.lerp(a.z, 1, t);
+    });
+  }
+
+  /** The on-screen rectangle (CSS px, relative to the canvas) the board should fill. */
+  setFrame(rect: Rect, animate = true) {
+    const from = { ...this.frameRect };
+    if (!animate || from.w <= 1) {
+      this.frameRect = { ...rect };
+      this.requestRender();
+      return;
+    }
+    this.tween(700, easeInOut, (t) => {
+      this.frameRect = {
+        x: THREE.MathUtils.lerp(from.x, rect.x, t),
+        y: THREE.MathUtils.lerp(from.y, rect.y, t),
+        w: THREE.MathUtils.lerp(from.w, rect.w, t),
+        h: THREE.MathUtils.lerp(from.h, rect.h, t),
+      };
+    });
+  }
+
+  private fitCam = new THREE.OrthographicCamera();
+  private widthAt(az: number, el: number) {
+    this.placeAt(this.fitCam, az, el);
+    const p = new THREE.Vector3();
+    let hx = 0;
+    for (const pt of FIT_POINTS) hx = Math.max(hx, Math.abs(p.copy(pt).applyMatrix4(this.fitCam.matrixWorldInverse).x));
+    return hx;
+  }
+
+  /** Largest half-extents of the table in view space across every rotation, for a stable zoom. */
+  private extents(el: number) {
+    const key = Math.round(el * 200);
+    const hit = this.extentCache.get(key);
+    if (hit) return hit;
+    const cam = new THREE.OrthographicCamera();
+    let hx = 0;
+    let hy = 0;
+    const p = new THREE.Vector3();
+    for (let s = 0; s < 24; s++) {
+      const az = (s / 24) * Math.PI * 2;
+      this.placeAt(cam, az, el);
+      for (const pt of FIT_POINTS) {
+        p.copy(pt).applyMatrix4(cam.matrixWorldInverse);
+        hx = Math.max(hx, Math.abs(p.x));
+        hy = Math.max(hy, Math.abs(p.y));
+      }
+    }
+    const out = { hx, hy };
+    this.extentCache.set(key, out);
+    return out;
+  }
+
+  private placeAt(cam: THREE.Camera, az: number, el: number) {
+    cam.position.set(
+      TARGET.x + 40 * Math.cos(el) * Math.sin(az),
+      TARGET.y + 40 * Math.sin(el),
+      TARGET.z + 40 * Math.cos(el) * Math.cos(az),
+    );
+    cam.up.copy(UP);
+    cam.lookAt(TARGET);
+    cam.updateMatrixWorld(true);
+  }
+
+  private updateCamera() {
+    const W = this.host.clientWidth || 1;
+    const H = this.host.clientHeight || 1;
+    const f = this.frameRect.w > 1 ? this.frameRect : { x: 0, y: 0, w: W, h: H };
+    const { hx: hxAll, hy } = this.extents(this.el);
+    // Landscape slots keep one zoom for every angle. Tall phone slots are width-bound, so they
+    // fit the current angle instead and let the board fill the screen as it turns.
+    const hx = f.h > f.w * 1.15 ? this.widthAt(this.az, this.el) : hxAll;
+    const ppu = Math.min(f.w / (2 * hx), f.h / (2 * hy)) * 0.97 * this.zoom;
+    const cx = f.x + f.w / 2 + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp : 0);
+    const cy = f.y + f.h / 2 + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp * 0.7 : 0);
+    const c = this.camera;
+    c.left = -cx / ppu;
+    c.right = (W - cx) / ppu;
+    c.top = cy / ppu;
+    c.bottom = -(H - cy) / ppu;
+    this.placeAt(c, this.az, this.el);
+    c.updateProjectionMatrix();
+  }
+
+  private bindInput() {
+    const el = this.renderer.domElement;
+    let last = { x: 0, y: 0, t: 0 };
+    el.addEventListener("pointerdown", (e) => {
+      this.dragging = true;
+      this.vaz = 0;
+      last = { x: e.clientX, y: e.clientY, t: performance.now() };
+      el.setPointerCapture(e.pointerId);
+      el.classList.add("is-dragging");
+      this.requestRender();
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (!this.dragging) return;
+      const now = performance.now();
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      const daz = -dx * 0.0065;
+      this.az += daz;
+      this.vaz = (daz / Math.max(1, now - last.t)) * 1000 * 0.9;
+      if (this.mode === "iso") this.el = THREE.MathUtils.clamp(this.el + dy * 0.004, 0.3, 1.25);
+      last = { x: e.clientX, y: e.clientY, t: now };
+      this.requestRender();
+    });
+    const end = () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      if (performance.now() - last.t > 80) this.vaz = 0;
+      el.classList.remove("is-dragging");
+      this.requestRender();
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+    el.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        this.zoom = THREE.MathUtils.clamp(this.zoom * Math.exp(-e.deltaY * 0.0012), 0.8, 2.2);
+        this.requestRender();
+      },
+      { passive: false },
+    );
+    el.addEventListener("dblclick", () => this.resetView());
+  }
+
+  // ================================================================ loop
+
+  private resize() {
+    const w = this.host.clientWidth;
+    const h = this.host.clientHeight;
+    if (!w || !h) return;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.setSize(w, h, false);
+    this.ink.setSize(w, h, this.dpr);
+    this.requestRender();
+  }
+
+  private tween(ms: number, ease: (t: number) => number, fn: (t: number) => void): Promise<void> {
+    return new Promise((resolve) => {
+      if (ms <= 0 || this.disposed) {
+        fn(1);
+        this.requestRender();
+        resolve();
+        return;
+      }
+      this.tweens.push({ start: performance.now(), dur: ms, ease, fn, resolve });
+      this.requestRender();
+    });
+  }
+
+  private wait(ms: number) {
+    return this.tween(ms * this.speed, linear, () => {});
+  }
+
+  requestRender() {
+    if (this.queued || this.disposed) return;
+    this.queued = true;
+    requestAnimationFrame(this.frame);
+  }
+
+  private frame = (now: number) => {
+    this.queued = false;
+    if (this.disposed) return;
+    const dt = Math.min(0.05, Math.max(0, (now - (this.last || now)) / 1000));
+    this.last = now;
+
+    if (this.tweens.length) {
+      const done: Tween[] = [];
+      for (const tw of this.tweens) {
+        const t = clamp01((performance.now() - tw.start) / tw.dur);
+        tw.fn(tw.ease(t));
+        if (t >= 1) done.push(tw);
+      }
+      if (done.length) {
+        this.tweens = this.tweens.filter((t) => !done.includes(t));
+        done.forEach((t) => t.resolve());
+      }
+    }
+
+    let alive = this.tweens.length > 0 || this.dragging;
+    if (this.attract) {
+      this.az += dt * 0.16;
+      alive = true;
+    }
+    if (!this.dragging && Math.abs(this.vaz) > 0.002) {
+      this.az += this.vaz * dt;
+      this.vaz *= Math.exp(-dt * 3.2);
+      alive = true;
+    }
+    if (this.stepConfetti(dt)) alive = true;
+
+    const tok = this.tokens[this.activeIndex];
+    if (this.marker.visible && tok) {
+      const rig = tok.userData.rig as THREE.Group;
+      const t = now / 1000;
+      this.marker.position.set(tok.position.x, tok.position.y + rig.position.y + 1.08 + Math.sin(t * 3.6) * 0.08, tok.position.z);
+      this.marker.rotation.y = t * 1.4;
+      alive = true;
+    }
+
+    this.updateCamera();
+    this.ink.render(this.renderer, this.scene, this.camera);
+    if (alive) this.requestRender();
+  };
+
+  dispose() {
+    this.disposed = true;
+    this.ro.disconnect();
+    this.tweens.forEach((t) => t.resolve());
+    this.tweens = [];
+    disposeTree(this.scene);
+    this.ink.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
+
+// ---------------------------------------------------------------- helpers
+
+function makeToken(color: string, mark: Mark): THREE.Group {
+  const tok = new THREE.Group();
+  const rig = new THREE.Group();
+  tok.add(rig);
+  tok.userData.rig = rig;
+
+  const mat = toon(color);
+  const profile = [
+    [0, 0], [0.27, 0], [0.295, 0.03], [0.285, 0.075], [0.21, 0.11], [0.16, 0.17],
+    [0.125, 0.3], [0.17, 0.36], [0.17, 0.4], [0.09, 0.43], [0, 0.43],
+  ].map(([x, y]) => new THREE.Vector2(x, y));
+  const body = new THREE.Mesh(new THREE.LatheGeometry(profile, 40), mat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.155, 32, 20), mat);
+  head.position.y = 0.56;
+  for (const m of [body, head]) m.castShadow = true;
+
+  const decal = fxOnly(
+    new THREE.Mesh(
+      new THREE.CircleGeometry(0.1, 32),
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        depthWrite: false,
+        map: canvasTex(128, 128, (g) => {
+          g.fillStyle = "#ffffff";
+          g.beginPath();
+          markPath(g, mark, 64, 64, 44);
+          g.fill();
+        }),
+      }),
+    ),
+  );
+  decal.rotation.x = -Math.PI / 2;
+  decal.position.y = 0.718;
+  decal.renderOrder = 2;
+
+  rig.add(body, head, decal);
+  return tok;
+}
+
+function disposeTree(root: THREE.Object3D) {
+  for (const child of [...root.children]) {
+    disposeTree(child);
+    root.remove(child);
+  }
+  const mesh = root as THREE.Mesh;
+  mesh.geometry?.dispose();
+  const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+  if (mat) {
+    for (const m of Array.isArray(mat) ? mat : [mat]) {
+      (m as THREE.MeshBasicMaterial).map?.dispose();
+      m.dispose();
+    }
+  }
+}
