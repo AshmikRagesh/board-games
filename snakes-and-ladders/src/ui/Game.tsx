@@ -357,7 +357,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
         <div className="bar-mid">
           <span className="stat">
             <small>Turn</small>
-            <b>{String(turnNo).padStart(2, "0")}</b>
+            <b>{turnNo}</b>
           </span>
           <span className="stat">
             <small>Board</small>
@@ -410,8 +410,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       <aside className="side side-left">
         <section className="box race">
           <div className="box-head">
-            <h2>Race</h2>
-            <span className="count">to 100</span>
+            <h2>Race to 100</h2>
           </div>
           <ol>
             {state.players.map((p, i) => {
@@ -582,12 +581,12 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
                 : "You'll go back to the menu. This game's progress is lost."}
             </p>
             <div className="win-actions">
-              <button type="button" className="ghost-btn" onClick={() => setConfirm(null)} autoFocus>
+              <button type="button" className="btn btn-secondary btn-lg" onClick={() => setConfirm(null)} autoFocus>
                 Keep playing
               </button>
               <button
                 type="button"
-                className="play-btn danger"
+                className="btn btn-danger btn-lg"
                 onClick={() => {
                   if (confirm === "restart") restart();
                   else onExit();
@@ -650,10 +649,10 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
           </ul>
         )}
         <div className="win-actions">
-          <button type="button" className="play-btn" onClick={onRematch} autoFocus>
+          <button type="button" className="btn btn-primary btn-lg" onClick={onRematch} autoFocus>
             Rematch
           </button>
-          <button type="button" className="ghost-btn" onClick={onMenu}>
+          <button type="button" className="btn btn-secondary btn-lg" onClick={onMenu}>
             Menu
           </button>
         </div>

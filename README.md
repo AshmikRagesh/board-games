@@ -1,6 +1,6 @@
 # Board games
 
-A home for browser board games, one folder per game. They share a look: chunky toy-box 3D boards, ink outlines, Bungee + Rubik type. `BRAINSTORM.md` has the original notes for the platform.
+A home for browser board games, one folder per game. They share a look: the board is a chunky, drawn 3D toy, and the UI around it is flat and quiet (hairline panels, no offset shadows, Rubik for text, Bungee only for logos and the board). `BRAINSTORM.md` has the original notes for the platform.
 
 | Game | Folder | Status |
 | --- | --- | --- |

@@ -75,7 +75,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
         </header>
         <p className="tagline">Race to 100. Climb the ladders, dodge the snakes.</p>
 
-        <section className="part" aria-labelledby="h-players">
+        <section className="sect" aria-labelledby="h-players">
           <h2 id="h-players">Who's playing?</h2>
           <ul className="seats">
             {seats.map((seat, i) => {
@@ -150,11 +150,11 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           </ul>
           {seats.length < 6 && (
             <div className="add-row">
-              <button type="button" className="text-btn" onClick={() => addSeat("human")}>
-                <Icon.plus /> Add a friend
+              <button type="button" className="btn btn-secondary" onClick={() => addSeat("human")}>
+                <Icon.personAdd /> Add a friend
               </button>
-              <button type="button" className="text-btn" onClick={() => addSeat("cpu")}>
-                <Icon.plus /> Add a bot
+              <button type="button" className="btn btn-secondary" onClick={() => addSeat("cpu")}>
+                <Icon.botAdd /> Add a bot
               </button>
             </div>
           )}
@@ -166,7 +166,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           )}
         </section>
 
-        <section className="part" aria-labelledby="h-board">
+        <section className="sect" aria-labelledby="h-board">
           <h2 id="h-board">Pick a board</h2>
           <div className="boards" role="radiogroup" aria-labelledby="h-board">
             {THEMES.map((t) => (
@@ -191,7 +191,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           </div>
         </section>
 
-        <section className="part" aria-labelledby="h-level">
+        <section className="sect" aria-labelledby="h-level">
           <h2 id="h-level">How many snakes?</h2>
           <div className="seg" role="radiogroup" aria-labelledby="h-level">
             {BOARDS.map((b) => (
@@ -217,11 +217,11 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           </p>
         </section>
 
-        <details className="part house" open={rulesOpen} onToggle={(e) => setRulesOpen(e.currentTarget.open)}>
+        <details className="sect house" open={rulesOpen} onToggle={(e) => setRulesOpen(e.currentTarget.open)}>
           <summary>
             <span className="house-head">
               <h2>House rules</h2>
-              <span className="text-btn" aria-hidden>
+              <span className="btn btn-secondary btn-sm" aria-hidden>
                 {rulesOpen ? "Done" : "Change"}
               </span>
             </span>
@@ -271,7 +271,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
 
         {/* Pinned to the bottom of the menu: Play never scrolls out of reach. */}
         <div className="lobby-sheet">
-          <button type="button" className="play-btn" onClick={start}>
+          <button type="button" className="btn btn-primary btn-lg" onClick={start}>
             Play
           </button>
         </div>
