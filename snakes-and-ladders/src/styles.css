@@ -6,6 +6,8 @@
    - Shadow only means "floating above the page": dialogs, the hand-off
      banner, the colour picker.
    - Three buttons: primary (ink), secondary (white, hairline), danger (red).
+     The one exception is the main call to action on each screen (Play in the
+     lobby, Roll in a game), which is filled with colour so it stands apart.
    - Bungee is for the logo and the board. Everything else is Rubik, in
      sentence case.
    ========================================================================== */
@@ -150,9 +152,25 @@ button:disabled {
 }
 .box-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  gap: 8px;
+  min-height: 28px;
+  margin-bottom: 10px;
+}
+.box-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .box-head h2 {
   margin: 0;
@@ -737,7 +755,8 @@ button:disabled {
   inset: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 276px minmax(0, 1fr) 276px;
+  --side: 276px;
+  grid-template-columns: var(--left, var(--side)) minmax(0, 1fr) var(--right, var(--side));
   grid-template-rows: 56px minmax(0, 1fr) auto;
   grid-template-areas:
     "bar bar bar"
@@ -745,9 +764,21 @@ button:disabled {
     "left dock right";
   pointer-events: none;
 }
+.game.left-floats {
+  --left: 0px;
+}
+.game.right-floats {
+  --right: 0px;
+}
 .bar,
 .side,
 .dockbar {
+  pointer-events: auto;
+}
+.side.is-floating {
+  pointer-events: none;
+}
+.side.is-floating > * {
   pointer-events: auto;
 }
 .center {
@@ -895,7 +926,7 @@ button:disabled {
 .side-right {
   grid-area: right;
 }
-.race ol {
+.panel-race ol {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -967,7 +998,7 @@ button:disabled {
   width: 13px;
   height: 13px;
 }
-.howto ul {
+.panel-howto ul {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -976,11 +1007,11 @@ button:disabled {
   font-size: 13.5px;
   color: var(--ink-60);
 }
-.howto li {
+.panel-howto li {
   padding-left: 14px;
   position: relative;
 }
-.howto li::before {
+.panel-howto li::before {
   content: "";
   position: absolute;
   left: 2px;
@@ -990,17 +1021,17 @@ button:disabled {
   border-radius: 50%;
   background: var(--ink-40);
 }
-.howto b {
+.panel-howto b {
   font-weight: 600;
   color: var(--ink);
 }
-.moves {
+.panel-moves {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
-.moves ol {
+.panel-moves ol {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1067,6 +1098,177 @@ button:disabled {
   background: color-mix(in srgb, var(--sun) 35%, #fff);
 }
 
+/* ---------- minimised panels ---------- */
+.panel-min {
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px -4px 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-60);
+  display: grid;
+  place-items: center;
+  transition: background 120ms, color 120ms;
+}
+.panel-min svg {
+  width: 16px;
+  height: 16px;
+}
+.panel-min:hover {
+  background: var(--tint);
+  color: var(--ink);
+}
+.panel-slot {
+  display: flex;
+  min-width: 0;
+}
+/* A minimised panel: one small card with the main details. Click it to open the panel again. */
+.panel-mini {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 46px;
+  padding: 6px 8px;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--soft);
+  text-align: left;
+  font: 500 13px/1 var(--text);
+  transition: background 120ms, border-color 120ms;
+}
+.side:not(.is-floating) .panel-mini {
+  width: 100%;
+}
+.panel-mini:hover {
+  background: #fff;
+  border-color: var(--hair-strong);
+}
+.panel-mini.is-open {
+  background: #fff;
+  border-color: var(--ink-40);
+}
+.panel-mini > svg {
+  width: 18px;
+  height: 18px;
+  margin-left: 2px;
+  color: var(--ink-60);
+  flex: none;
+}
+.mini-label {
+  font: 600 13px/1 var(--text);
+  white-space: nowrap;
+}
+.mini-open {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-left: auto;
+  border-radius: 7px;
+  color: var(--ink-40);
+  flex: none;
+}
+.mini-open svg {
+  width: 14px;
+  height: 14px;
+}
+.panel-mini:hover .mini-open {
+  background: var(--tint);
+  color: var(--ink);
+}
+.mini-racers {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.mini-racer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 3px;
+  border-radius: 99px;
+  white-space: nowrap;
+  transition: background 200ms;
+}
+.mini-racer.is-active {
+  background: color-mix(in srgb, var(--c) 14%, #fff);
+}
+.mini-racer .chip {
+  width: 26px;
+  height: 26px;
+}
+.mini-racer .chip .pawn {
+  margin-top: 4px;
+}
+.mini-racer.is-active .chip {
+  box-shadow: 0 0 0 2px var(--c);
+}
+.mini-name {
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-80);
+}
+.mini-racer b {
+  font: 700 14px/1 var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.mini-moves .mini-label {
+  padding: 0 10px 0 4px;
+  border-right: 1px solid var(--hair);
+  line-height: 22px;
+}
+.mini-move {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: 500 13px/1 var(--text);
+  white-space: nowrap;
+}
+.mini-move .die-face {
+  flex: none;
+}
+.mini-empty {
+  color: var(--ink-60);
+  white-space: nowrap;
+}
+/* With every panel on a side minimised, that column folds away and the summaries float over
+   the board's top corner, so the board gets the room. */
+.side.is-floating {
+  grid-area: center;
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 100%;
+  padding: 12px 16px;
+  align-items: flex-start;
+  overflow: visible;
+  z-index: 2;
+}
+.side-right.is-floating {
+  left: auto;
+  right: 0;
+  align-items: flex-end;
+}
+.side.is-floating .panel-mini {
+  box-shadow: 0 1px 2px rgba(27, 23, 18, 0.06), 0 10px 24px -14px rgba(27, 23, 18, 0.4);
+}
+.panel {
+  animation: panel-in 160ms ease-out;
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 /* ---------- dock ---------- */
 .dockbar {
   grid-area: dock;
@@ -1076,54 +1278,81 @@ button:disabled {
   gap: 12px;
   padding: 6px 12px 20px;
 }
+/* Turn feedback shares one pattern: it wears the colour of the player it's about. Roll and the
+   hand-off are filled with that colour; the status line is a light tint of it. */
 .status {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 9px;
-  min-height: 26px;
-  font: 600 17px/1.2 var(--text);
-  text-align: center;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 3px 16px 3px 3px;
+  border: 1px solid color-mix(in srgb, var(--c) 38%, #fff);
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--c) 13%, #fff);
+  font: 600 16px/1.2 var(--text);
+  text-align: left;
+  transition: background 200ms, border-color 200ms;
 }
-.status-pip {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--c);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 25%, transparent);
+.status-in {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  animation: status-in 220ms ease-out;
+}
+@keyframes status-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+.status .chip {
   flex: none;
+  width: 28px;
+  height: 28px;
+  background: #fff;
 }
-.tone-good {
-  color: #0e7650;
+.status .chip .pawn {
+  margin-top: 4px;
 }
-.tone-bad {
-  color: #c4361d;
+.status.is-empty {
+  visibility: hidden;
 }
-.tone-warn {
-  color: #a35d00;
+/* Ladders, snakes and warnings tint the line softly; the text stays ink so it reads calm. */
+.status.tone-good {
+  border-color: color-mix(in srgb, var(--jade) 30%, #fff);
+  background: color-mix(in srgb, var(--jade) 10%, #fff);
 }
+.status.tone-bad {
+  border-color: color-mix(in srgb, var(--tomato) 30%, #fff);
+  background: color-mix(in srgb, var(--tomato) 9%, #fff);
+}
+.status.tone-warn {
+  border-color: color-mix(in srgb, var(--sun) 45%, #fff);
+  background: color-mix(in srgb, var(--sun) 14%, #fff);
+}
+/* Every control is its own button. Roll is the one call to action, filled with the colour of
+   whoever's turn it is, set apart from the secondary buttons around it. */
 .dock {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px;
-  border-radius: 20px;
-  background: var(--surface);
-  border: 1px solid var(--hair);
-  box-shadow: var(--soft);
+  gap: 10px;
 }
 .key {
-  width: 82px;
+  width: 80px;
   height: 58px;
-  border: 1px solid transparent;
+  border: 1px solid var(--hair-strong);
   border-radius: 14px;
-  background: none;
+  background: #fff;
   color: var(--ink-80);
+  box-shadow: var(--soft);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  transition: background 120ms, color 120ms, transform 80ms;
+  transition: background 120ms, border-color 120ms, color 120ms, transform 80ms;
 }
 .key svg {
   width: 20px;
@@ -1137,25 +1366,28 @@ button:disabled {
   font-style: normal;
 }
 .key:hover:not(:disabled) {
-  background: var(--tint);
+  background: var(--cream);
+  border-color: var(--ink-40);
   color: var(--ink);
 }
 .key:active:not(:disabled) {
   transform: scale(0.97);
 }
 .key-roll {
-  width: 184px;
-  height: 64px;
+  width: 196px;
+  height: 66px;
   flex-direction: row;
   gap: 12px;
-  margin: 0 4px;
-  background: var(--ink);
-  color: var(--surface);
-  border-radius: 15px;
+  margin: 0 8px;
+  background: var(--c);
+  color: var(--on, #fff);
+  border: 1.5px solid var(--ink);
+  border-radius: 16px;
 }
 .key-roll:hover:not(:disabled) {
-  background: var(--ink-80);
-  color: var(--surface);
+  background: color-mix(in srgb, var(--c) 86%, #fff);
+  border-color: var(--ink);
+  color: var(--on, #fff);
 }
 .key-roll .die-face {
   width: 30px;
@@ -1172,20 +1404,24 @@ button:disabled {
   align-items: flex-start;
   gap: 4px;
   font: 700 20px/1 var(--text);
-  max-width: 120px;
+  max-width: 124px;
   overflow: hidden;
   white-space: nowrap;
 }
 .roll-text small {
-  font: 400 12px/1 var(--text);
-  opacity: 0.7;
+  font: 500 12px/1 var(--text);
+  opacity: 0.8;
 }
 .key-roll:disabled {
-  background: rgba(27, 23, 18, 0.08);
-  color: var(--ink-60);
+  background: color-mix(in srgb, var(--c) 38%, #fff);
+  border-color: color-mix(in srgb, var(--c) 55%, var(--ink));
+  color: var(--ink);
 }
 .key-roll:disabled .die-face {
-  opacity: 0.5;
+  opacity: 0.7;
+}
+.key-roll:disabled .roll-text small {
+  opacity: 0.7;
 }
 .key-roll:disabled .roll-text {
   font-size: 17px;
@@ -1357,51 +1593,7 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* ---------- pass and play hand-off ---------- */
-.handoff {
-  position: fixed;
-  left: 50%;
-  top: 74px;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 20px 10px 10px;
-  border-radius: 18px;
-  background: #fff;
-  box-shadow: var(--float);
-  pointer-events: none;
-  animation: handoff 1500ms cubic-bezier(0.2, 0.9, 0.3, 1) both;
-}
-.handoff div {
-  display: grid;
-  gap: 4px;
-  padding-left: 2px;
-}
-.handoff strong {
-  font: 700 19px/1 var(--text);
-}
-.handoff span {
-  font: 400 13px/1 var(--text);
-  color: var(--ink-60);
-}
-@keyframes handoff {
-  0% {
-    transform: translate(-50%, -16px);
-    opacity: 0;
-  }
-  16%,
-  82% {
-    transform: translate(-50%, 0);
-    opacity: 1;
-  }
-  100% {
-    transform: translate(-50%, -8px);
-    opacity: 0;
-  }
-}
-
-/* ---------- board callouts (part of the board, so they keep its toy look) ---------- */
+/* ---------- board callouts: filled chips like Roll, coloured by what happened ---------- */
 .scene-overlay {
   position: absolute;
   inset: 0;
@@ -1418,27 +1610,35 @@ button:disabled {
   white-space: nowrap;
 }
 .callout b {
-  font: 400 34px/1 var(--display);
-  color: #fff;
-  -webkit-text-stroke: 2.5px var(--ink);
-  paint-order: stroke fill;
-  text-shadow: 0 3px 0 var(--ink);
+  padding: 7px 14px 8px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 14px;
+  background: #fff;
+  color: var(--ink);
+  font: 800 26px/1 var(--text);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 10px 24px -12px rgba(27, 23, 18, 0.55);
 }
 .callout small {
-  padding: 4px 8px;
-  border-radius: 7px;
+  padding: 4px 9px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 99px;
   background: #fff;
-  box-shadow: 0 2px 6px rgba(27, 23, 18, 0.18);
+  box-shadow: var(--soft);
   font: 600 12px/1 var(--text);
+  color: var(--ink);
 }
 .callout-good b {
-  color: #5fd39a;
+  border-color: color-mix(in srgb, var(--jade) 40%, #fff);
+  background: color-mix(in srgb, var(--jade) 14%, #fff);
 }
 .callout-bad b {
-  color: #ff6f55;
+  border-color: color-mix(in srgb, var(--tomato) 40%, #fff);
+  background: color-mix(in srgb, var(--tomato) 12%, #fff);
 }
 .callout-gold b {
-  color: var(--sun);
+  border-color: color-mix(in srgb, var(--sun) 60%, #fff);
+  background: color-mix(in srgb, var(--sun) 22%, #fff);
 }
 @keyframes callout {
   0% {
@@ -1463,41 +1663,75 @@ button:disabled {
 /* ---------- small screens ---------- */
 @media (max-width: 1080px) {
   .game {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 52px auto minmax(0, 1fr) auto;
-    grid-template-areas: "bar" "left" "center" "dock";
+    --side: 244px;
   }
   .bar-mid .stat:nth-child(2) {
     display: none;
   }
-  .side-right,
-  .howto {
-    display: none;
+  .side {
+    padding: 12px 10px;
   }
-  .side-left {
+}
+/* Phones, and a phone on its side (Game.tsx's NARROW matches this): panels shrink to chips that
+   open over the board. */
+@media (max-width: 820px), (max-height: 520px) and (orientation: landscape) {
+  .game {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 52px auto minmax(0, 1fr) auto;
+    grid-template-areas: "bar bar" "left right" "center center" "dock dock";
+  }
+  .side {
+    position: relative;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
     padding: 8px 10px 0;
     overflow: visible;
   }
-  .race {
-    padding: 4px;
-    border-radius: 14px;
+  .side-left {
+    padding-right: 0;
   }
-  .race .box-head {
+  .side-right {
+    padding-left: 0;
+  }
+  .panel-slot {
+    flex: none;
+  }
+  .slot-race {
+    flex: 0 1 auto;
+  }
+  .panel-mini {
+    min-height: 44px;
+  }
+  .side:not(.is-floating) .panel-mini {
+    width: auto;
+  }
+  .mini-howto .mini-label,
+  .mini-moves .mini-label,
+  .mini-move .tag,
+  .mini-open {
     display: none;
   }
-  .race ol {
-    display: flex;
-    gap: 4px;
-    overflow-x: auto;
-    scrollbar-width: none;
+  .mini-howto {
+    width: 44px;
+    justify-content: center;
   }
-  .racer {
-    flex: 0 0 auto;
-    min-width: 132px;
-    padding: 5px 8px 5px 5px;
+  /* an opened panel floats over the board until it's minimised again */
+  .panel-pop {
+    position: absolute;
+    top: calc(100% + 8px);
+    z-index: 5;
+    width: min(320px, calc(100vw - 20px));
+    max-height: min(60vh, 460px);
+    overflow-y: auto;
+    box-shadow: var(--float);
   }
-  .racer-stats {
-    display: none;
+  .side-left .panel-pop {
+    left: 10px;
+  }
+  .side-right .panel-pop {
+    right: 10px;
   }
 }
 @media (max-width: 820px) {
@@ -1556,23 +1790,37 @@ button:disabled {
     width: 36px;
     justify-content: center;
   }
+  .dockbar {
+    padding: 6px 10px max(12px, env(safe-area-inset-bottom));
+  }
+  /* one even row across the width: four equal secondary keys around a wider Roll */
   .dock {
-    gap: 2px;
-    padding: 4px;
-    border-radius: 18px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(118px, 1.9fr) repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    max-width: 420px;
   }
   .key {
-    width: 52px;
-    height: 54px;
+    width: auto;
+    min-width: 0;
+    height: 56px;
+    padding: 0 2px;
+    border-radius: 12px;
   }
   .key span {
-    font-size: 11px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10.5px;
   }
   .key-roll {
-    width: 132px;
-    height: 58px;
-    gap: 9px;
-    margin: 0 2px;
+    width: auto;
+    height: 60px;
+    gap: 8px;
+    margin: 0;
+    padding: 0 8px;
+    border-radius: 14px;
   }
   .key-roll .die-face {
     width: 26px;
@@ -1580,13 +1828,24 @@ button:disabled {
   }
   .key .roll-text {
     font-size: 18px;
-    max-width: 84px;
+    max-width: 78px;
   }
   .roll-text small {
     font-size: 11px;
   }
   .status {
-    font-size: 15px;
+    min-height: 32px;
+    font-size: 14px;
+  }
+  .status .chip {
+    width: 24px;
+    height: 24px;
+  }
+  .dockbar {
+    gap: 8px;
+  }
+  .slot {
+    inset: 4px 4px 0;
   }
   .boards {
     gap: 9px;
@@ -1613,11 +1872,149 @@ button:disabled {
   .open-actions .btn {
     flex: 1;
   }
-  .handoff {
-    top: 124px;
-  }
   .callout b {
-    font-size: 26px;
+    padding: 5px 11px 6px;
+    font-size: 21px;
+  }
+}
+/* A phone on its side: the board gets the full height in the middle, the panels stack down the
+   left and the controls down the right, Roll on top. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .game {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: 46px auto minmax(0, 1fr);
+    grid-template-areas: "bar bar bar" "left center dock" "right center dock";
+  }
+  .side {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 148px;
+    padding: 8px 0 0 10px;
+  }
+  .side-left {
+    padding-right: 0;
+  }
+  .side-right {
+    padding: 6px 0 10px 10px;
+  }
+  .side:not(.is-floating) .panel-mini {
+    width: 100%;
+  }
+  .mini-racers {
+    flex-direction: column;
+    align-items: stretch;
+    overflow: visible;
+  }
+  .mini-howto {
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: 12px;
+  }
+  .mini-howto .mini-label {
+    display: inline;
+  }
+  .mini-moves {
+    flex-wrap: wrap;
+  }
+  .panel-mini {
+    min-height: 40px;
+  }
+  .panel-pop {
+    top: 8px;
+    left: calc(100% + 6px);
+    right: auto;
+    width: min(320px, calc(100vw - 340px));
+    max-height: calc(100dvh - 64px);
+  }
+  .side-left .panel-pop,
+  .side-right .panel-pop {
+    left: calc(100% + 6px);
+    right: auto;
+  }
+  .side-right .panel-pop {
+    top: auto;
+    bottom: 10px;
+  }
+  .slot {
+    inset: 6px 6px 6px;
+  }
+  .dockbar {
+    justify-content: center;
+    width: 172px;
+    gap: 10px;
+    padding: 8px 10px 10px 0;
+  }
+  .status {
+    align-self: stretch;
+    min-height: 30px;
+    padding: 3px 10px 3px 3px;
+    border-radius: 15px;
+    font-size: 13px;
+  }
+  .status .chip {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+  .dock {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    width: 100%;
+  }
+  .key {
+    width: auto;
+    height: 46px;
+    gap: 3px;
+    border-radius: 12px;
+  }
+  .key span {
+    font-size: 11px;
+  }
+  .wide-only {
+    display: none;
+  }
+  /* Roll first and full width, then the two turns side by side, then the view and Restart */
+  .key-roll {
+    grid-column: 1 / -1;
+    order: -1;
+    width: auto;
+    height: 60px;
+    margin: 0 0 2px;
+  }
+  .dock .key:nth-child(1) {
+    order: 2;
+  }
+  .dock .key:nth-child(5) {
+    order: 3;
+  }
+  /* the menu goes back beside the spinning board, as on a computer, instead of under a thin strip */
+  .lobby {
+    grid-template-columns: minmax(320px, 48%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "menu stage";
+  }
+  .lobby-menu {
+    border-top: 0;
+    border-right: 1px solid var(--hair-strong);
+    border-radius: 0;
+    padding-top: 14px;
+  }
+  .logo {
+    margin-bottom: 14px;
+  }
+  .logo-a {
+    font-size: 38px;
+  }
+  .logo-amp {
+    font-size: 22px;
+  }
+  .logo-b {
+    font-size: 34px;
+  }
+  .hint {
+    bottom: 10px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

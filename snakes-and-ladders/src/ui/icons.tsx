@@ -4,10 +4,13 @@ import {
   BotPlus,
   Box,
   Check,
+  CircleHelp,
   Grid3x3,
   LogOut,
+  Maximize2,
   Megaphone,
   MegaphoneOff,
+  Minimize2,
   Play,
   Plus,
   RefreshCcw,
@@ -56,6 +59,9 @@ export const Icon = {
   bot: lucide(Bot),
   botAdd: lucide(BotPlus),
   play: lucide(Play, { fill: "currentColor" }),
+  minimize: lucide(Minimize2),
+  expand: lucide(Maximize2),
+  help: lucide(CircleHelp),
   ladder: () => (
     <svg {...line}>
       <path d="M7 3v18M17 3v18M7 7.5h10M7 12h10M7 16.5h10" />

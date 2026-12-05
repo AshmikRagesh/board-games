@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isMuted, onMuteChange, setMuted, sfx } from "../audio/sfx.ts";
 import { count, hush, isVoiceOn, onVoiceChange, say as speak, setVoiceOn, voiceSupported } from "../audio/voice.ts";
 import type { Mark } from "../game/players.ts";
@@ -11,7 +11,46 @@ import { DieFace, Icon, Pawn } from "./icons.tsx";
 import { useBoardSlot } from "./useBoardSlot.ts";
 
 const VIEW_KEY = "gb-snl:view";
+const PANELS_KEY = "gb-snl:panels";
+/** Below this width the side panels can't sit beside the board, so they fold into a row of chips. */
+// Phones, and a phone on its side; styles.css lays these out with the same query.
+const NARROW = "(max-width: 820px), (max-height: 520px) and (orientation: landscape)";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type PanelId = "race" | "howto" | "moves";
+type Minimised = Record<PanelId, boolean>;
+const loadMinimised = (): Minimised => {
+  try {
+    const v = JSON.parse(localStorage.getItem(PANELS_KEY) ?? "{}");
+    return { race: !!v.race, howto: !!v.howto, moves: !!v.moves };
+  } catch {
+    return { race: false, howto: false, moves: false };
+  }
+};
+
+function useMedia(query: string) {
+  const [match, setMatch] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setMatch(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return match;
+}
+
+/** Ink or white, whichever reads better on a player's colour (WCAG contrast). */
+function onColor(hex: string) {
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [n >> 16, (n >> 8) & 255, n & 255].map((c) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const INK = 0.0089;
+  return (lum + 0.05) / (INK + 0.05) >= 1.05 / (lum + 0.05) ? "#1B1712" : "#FFFFFF";
+}
 /** Right verb form when a player is literally called "You". */
 const says = (name: string, you: string, other: string) => (name.trim().toLowerCase() === "you" ? you : other);
 
@@ -50,15 +89,39 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
   const [log, setLog] = useState<LogEntry[]>([]);
   const [showWin, setShowWin] = useState(false);
   const [confirm, setConfirm] = useState<null | "restart" | "exit">(null);
-  const [handoff, setHandoff] = useState<number | null>(null);
   const [holding, setHolding] = useState(false);
+  /** The board is laying itself out (tiles, ladders, snakes, pawns); turns wait until it's done. */
+  const [setting, setSetting] = useState(true);
   const holdTimer = useRef<number | null>(null);
-  const handoffTimer = useRef<number | undefined>(undefined);
   const logId = useRef(0);
   /** Biggest single climb and fall per player, for the end-of-game awards. */
   const feats = useRef(state.players.map(() => ({ climb: 0, fall: 0 })));
   const theme = getTheme(setup.themeId);
   const humans = state.players.filter((p) => p.kind === "human").length;
+
+  // Side panels. Beside the board each one can be minimised to a small floating summary (and
+  // stays that way next time). On narrow screens they all start as chips in a row above the
+  // board, and tapping one opens it over the board until it's minimised again.
+  const narrow = useMedia(NARROW);
+  const [minimised, setMinimised] = useState<Minimised>(loadMinimised);
+  const [peek, setPeek] = useState<PanelId | null>(null);
+  const isMini = (id: PanelId) => (narrow ? peek !== id : minimised[id]);
+  const togglePanel = (id: PanelId) => {
+    if (narrow) {
+      setPeek((p) => (p === id ? null : id));
+      return;
+    }
+    setMinimised((m) => {
+      const next = { ...m, [id]: !m[id] };
+      localStorage.setItem(PANELS_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (!narrow) setPeek(null);
+  }, [narrow]);
+  const leftFloats = !narrow && minimised.race && minimised.howto;
+  const rightFloats = !narrow && minimised.moves;
 
   useEffect(() => onMuteChange(setMutedState), []);
   useEffect(() => onVoiceChange(setVoiceState), []);
@@ -85,13 +148,14 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
         say(s.turn, says(p.name, "You're up", `${p.name} is up`));
         cpuTimer.current = window.setTimeout(() => takeTurnRef.current(), 450);
       } else {
-        say(s.turn, says(p.name, "Your roll! Hold to shake", `${p.name}, your roll!`));
-        // Pass and play: make the hand-over unmissable when friends share the device.
-        if (s.players.filter((x) => x.kind === "human").length > 1) {
-          setHandoff(s.turn);
-          window.clearTimeout(handoffTimer.current);
-          handoffTimer.current = window.setTimeout(() => setHandoff(null), 1500);
-        }
+        // Pass and play: the status line itself says whose hands the device goes to.
+        const shared = s.players.filter((x) => x.kind === "human").length > 1;
+        say(
+          s.turn,
+          shared
+            ? says(p.name, "Your turn! Hold to shake", `${p.name}'s turn, pass the device`)
+            : says(p.name, "Your roll! Hold to shake", `${p.name}, your roll!`),
+        );
         if (s.players.filter((x) => x.kind === "human").length > 1 || s.stats.some((st) => st.rolls > 0)) sfx.turn();
       }
     },
@@ -105,7 +169,6 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
     const id = gameId.current;
     const alive = () => gameId.current === id;
     setBusyBoth(true);
-    setHandoff(null);
 
     const who = s.turn;
     const p = s.players[who];
@@ -220,11 +283,26 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
     scene.resetView(true); // swing the table round so Start faces the players
     scene.setBoard(s.board);
     scene.setPlayers(s.players, s.positions);
-    prompt(s);
+    say(0, "Setting up the board…");
+    const id = gameId.current;
+    scene
+      .intro({
+        onRow: (row) => sfx.tileRow(row),
+        onFlag: () => sfx.flagUp(),
+        onLadder: () => sfx.place(),
+        onSnake: () => sfx.slither(),
+        onPawn: () => sfx.hop(0),
+        onDie: (k) => sfx.bounce(k),
+      })
+      .then(() => {
+        if (gameId.current !== id) return;
+        setSetting(false);
+        prompt(stateRef.current);
+      });
     return () => {
       gameId.current++;
+      scene.skipIntro();
       window.clearTimeout(cpuTimer.current);
-      window.clearTimeout(handoffTimer.current);
       if (holdTimer.current !== null) window.clearInterval(holdTimer.current);
       hush();
       scene.setActive(-1);
@@ -234,12 +312,13 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
 
   // ---------------------------------------------------------------- controls
   const humanTurn = state.players[state.turn].kind === "human" && state.winner === null;
-  const canRoll = humanTurn && !busy && confirm === null;
+  const canRoll = humanTurn && !busy && !setting && confirm === null;
   const canRollRef = useRef(canRoll);
   canRollRef.current = canRoll;
   const roll = useCallback(() => {
-    if (canRoll) takeTurn();
-  }, [canRoll, takeTurn]);
+    if (setting) scene.skipIntro();
+    else if (canRoll) takeTurn();
+  }, [canRoll, takeTurn, setting, scene]);
   /** Press and hold Roll (or Space) to shake the die in the tray; let go to throw. */
   const startHold = useCallback(() => {
     if (!canRollRef.current || holdTimer.current !== null) return;
@@ -274,6 +353,8 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
 
   const restart = useCallback(() => {
     gameId.current++;
+    scene.skipIntro();
+    setSetting(false);
     window.clearTimeout(cpuTimer.current);
     sfx.start();
     const s = fresh();
@@ -318,7 +399,8 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       }
       if (k === " ") {
         e.preventDefault();
-        if (!e.repeat) startHold();
+        if (setting) scene.skipIntro();
+        else if (!e.repeat) startHold();
       } else if (k === "Enter" && !target?.closest("button")) {
         e.preventDefault();
         roll();
@@ -327,6 +409,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       else if (k.toLowerCase() === "v") toggleView();
       else if (k.toLowerCase() === "m") toggleMute();
       else if (k === "0") scene.resetView();
+      else if (k === "Escape") setPeek(null);
     };
     const onUp = (e: KeyboardEvent) => {
       if (e.key === " ") release();
@@ -337,14 +420,178 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onUp);
     };
-  }, [roll, rotate, toggleView, toggleMute, scene, confirm, startHold, release]);
+  }, [roll, rotate, toggleView, toggleMute, scene, confirm, startHold, release, setting]);
 
   const cur = state.players[state.turn];
   const sp = state.players[status.who] ?? cur;
   const turnNo = state.stats.reduce((a, s) => a + s.rolls, 0) + 1;
+  const latest = log[0];
+
+  /**
+   * One side panel. Open, it's a full card with a minimise button. Minimised, it's a small
+   * floating card with just the main details; clicking it opens the panel again.
+   */
+  const panel = (id: PanelId, title: string, summary: ReactNode, body: ReactNode, extra?: ReactNode) => {
+    const mini = isMini(id);
+    const full = (
+      <section id={`panel-${id}`} className={`box panel panel-${id}${narrow ? " panel-pop" : ""}`} aria-label={title}>
+        <div className="box-head">
+          <h2>{title}</h2>
+          <div className="box-tools">
+            {extra}
+            <button
+              type="button"
+              className="panel-min"
+              onClick={() => togglePanel(id)}
+              aria-expanded
+              aria-controls={`panel-${id}`}
+              aria-label={`Minimise ${title}`}
+              title="Minimise"
+            >
+              <Icon.minimize />
+            </button>
+          </div>
+        </div>
+        {body}
+      </section>
+    );
+    if (!mini && !narrow) return full;
+    return (
+      <div className={`panel-slot slot-${id}`}>
+        <button
+          type="button"
+          className={`panel-mini mini-${id}${mini ? "" : " is-open"}`}
+          onClick={() => togglePanel(id)}
+          aria-expanded={!mini}
+          title={mini ? `Show ${title.toLowerCase()}` : `Hide ${title.toLowerCase()}`}
+        >
+          <span className="sr-only">{title}. </span>
+          {summary}
+          <span className="mini-open" aria-hidden>
+            <Icon.expand />
+          </span>
+        </button>
+        {!mini && full}
+      </div>
+    );
+  };
+
+  const raceSummary = (
+    <span className="mini-racers">
+      {state.players.map((p, i) => (
+        <span
+          key={i}
+          className={`mini-racer${i === state.turn && state.winner === null ? " is-active" : ""}`}
+          style={{ ["--c" as string]: p.color }}
+        >
+          <span className="chip">
+            <Pawn color={p.color} mark={p.mark as Mark} size={19} />
+          </span>
+          <span className="mini-name">{p.name}</span>
+          <b>{state.positions[i] === 0 ? "–" : state.positions[i]}</b>
+        </span>
+      ))}
+    </span>
+  );
+  const raceBody = (
+    <ol>
+      {state.players.map((p, i) => {
+        const pos = state.positions[i];
+        const st = state.stats[i];
+        const active = i === state.turn && state.winner === null;
+        return (
+          <li key={i} className={`racer${active ? " is-active" : ""}`} style={{ ["--c" as string]: p.color }}>
+            <span className="chip">
+              <Pawn color={p.color} mark={p.mark as Mark} size={26} />
+            </span>
+            <div className="racer-main">
+              <div className="racer-top">
+                <span className="racer-name">
+                  {p.name}
+                  {p.kind === "cpu" && <em>bot</em>}
+                </span>
+                <span className="racer-sq">{pos === 0 ? "—" : pos}</span>
+              </div>
+              <div className="track" aria-label={`Square ${pos} of 100`}>
+                {Array.from({ length: 10 }, (_, k) => (
+                  <i key={k} className={pos >= (k + 1) * 10 ? "full" : pos > k * 10 ? "part" : ""} />
+                ))}
+              </div>
+              <div className="racer-stats">
+                <span>
+                  <Icon.ladder /> {st.ladders}
+                </span>
+                <span>
+                  <Icon.snake /> {st.snakes}
+                </span>
+                <span>{st.rolls} rolls</span>
+              </div>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+
+  const howtoSummary = (
+    <>
+      <Icon.help />
+      <span className="mini-label">How to play</span>
+    </>
+  );
+  const howtoBody = (
+    <ul>
+      <li>
+        <b>Hold Roll</b> to shake, let go to throw
+      </li>
+      <li>
+        Your pawn <b>hops</b> that many squares
+      </li>
+      <li>
+        <b>Ladder foot</b> climbs you up
+      </li>
+      <li>
+        <b>Snake head</b> slides you down
+      </li>
+      <li>
+        <b>Drag</b> the board to spin it
+      </li>
+    </ul>
+  );
+
+  const moveRow = (e: LogEntry) => {
+    const p = state.players[e.player];
+    return (
+      <>
+        <span className="move-pip" style={{ background: p.color }} />
+        <DieFace value={e.roll} size={20} />
+        <span className="move-path">{e.tag === "blocked" ? "stays" : `${e.from || "start"} → ${e.to}`}</span>
+        {e.tag && e.tag !== "blocked" && <span className={`tag tag-${e.tag}`}>{e.tag === "six" ? "6!" : e.tag}</span>}
+      </>
+    );
+  };
+  const movesSummary = (
+    <>
+      <span className="mini-label">Moves</span>
+      {latest ? <span className="mini-move">{moveRow(latest)}</span> : <span className="mini-empty">No rolls yet</span>}
+    </>
+  );
+  const movesBody =
+    log.length === 0 ? (
+      <p className="empty">No rolls yet. First to 100 wins.</p>
+    ) : (
+      <ol>
+        {log.map((e, idx) => (
+          <li key={e.id} className={`move${idx === 0 ? " is-new" : ""}`}>
+            <span className="move-no">{String(log.length - idx).padStart(2, "0")}</span>
+            {moveRow(e)}
+          </li>
+        ))}
+      </ol>
+    );
 
   return (
-    <div className="game">
+    <div className={`game${leftFloats ? " left-floats" : ""}${rightFloats ? " right-floats" : ""}`}>
       <header className="bar">
         <button type="button" className="bar-logo" onClick={askExit} title="Back to menu">
           <span className="mini-logo" aria-hidden>
@@ -407,110 +654,32 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
         </div>
       </header>
 
-      <aside className="side side-left">
-        <section className="box race">
-          <div className="box-head">
-            <h2>Race to 100</h2>
-          </div>
-          <ol>
-            {state.players.map((p, i) => {
-              const pos = state.positions[i];
-              const st = state.stats[i];
-              const active = i === state.turn && state.winner === null;
-              return (
-                <li key={i} className={`racer${active ? " is-active" : ""}`} style={{ ["--c" as string]: p.color }}>
-                  <span className="chip">
-                    <Pawn color={p.color} mark={p.mark as Mark} size={26} />
-                  </span>
-                  <div className="racer-main">
-                    <div className="racer-top">
-                      <span className="racer-name">
-                        {p.name}
-                        {p.kind === "cpu" && <em>bot</em>}
-                      </span>
-                      <span className="racer-sq">{pos === 0 ? "—" : pos}</span>
-                    </div>
-                    <div className="track" aria-label={`Square ${pos} of 100`}>
-                      {Array.from({ length: 10 }, (_, k) => (
-                        <i key={k} className={pos >= (k + 1) * 10 ? "full" : pos > k * 10 ? "part" : ""} />
-                      ))}
-                    </div>
-                    <div className="racer-stats">
-                      <span>
-                        <Icon.ladder /> {st.ladders}
-                      </span>
-                      <span>
-                        <Icon.snake /> {st.snakes}
-                      </span>
-                      <span>{st.rolls} rolls</span>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-        <section className="box howto">
-          <div className="box-head">
-            <h2>How to play</h2>
-          </div>
-          <ul>
-            <li>
-              <b>Hold Roll</b> to shake, let go to throw
-            </li>
-            <li>
-              Your pawn <b>hops</b> that many squares
-            </li>
-            <li>
-              <b>Ladder foot</b> climbs you up
-            </li>
-            <li>
-              <b>Snake head</b> slides you down
-            </li>
-            <li>
-              <b>Drag</b> the board to spin it
-            </li>
-          </ul>
-        </section>
+      <aside className={`side side-left${leftFloats ? " is-floating" : ""}`}>
+        {panel("race", "Race to 100", raceSummary, raceBody)}
+        {panel("howto", "How to play", howtoSummary, howtoBody)}
       </aside>
 
       <main className="center">
         <div className="slot" ref={slot} />
       </main>
 
-      <aside className="side side-right">
-        <section className="box moves">
-          <div className="box-head">
-            <h2>Moves</h2>
-            <span className="count">{log.length}</span>
-          </div>
-          {log.length === 0 ? (
-            <p className="empty">No rolls yet. First to 100 wins.</p>
-          ) : (
-            <ol>
-              {log.map((e, idx) => {
-                const p = state.players[e.player];
-                return (
-                  <li key={e.id} className={`move${idx === 0 ? " is-new" : ""}`}>
-                    <span className="move-no">{String(log.length - idx).padStart(2, "0")}</span>
-                    <span className="move-pip" style={{ background: p.color }} />
-                    <DieFace value={e.roll} size={20} />
-                    <span className="move-path">
-                      {e.tag === "blocked" ? "stays" : `${e.from || "start"} → ${e.to}`}
-                    </span>
-                    {e.tag && e.tag !== "blocked" && <span className={`tag tag-${e.tag}`}>{e.tag === "six" ? "6!" : e.tag}</span>}
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </section>
+      <aside className={`side side-right${rightFloats ? " is-floating" : ""}`}>
+        {panel("moves", "Moves", movesSummary, movesBody, <span className="count">{log.length}</span>)}
       </aside>
 
       <footer className="dockbar">
-        <div className={`status tone-${status.tone}`} aria-live="polite" style={{ ["--c" as string]: sp.color }}>
-          <span className="status-pip" />
-          {status.text}
+        {/* The one message line for the whole game: whose turn it is, what was rolled, what happened. */}
+        <div
+          className={`status tone-${status.tone}${status.text ? "" : " is-empty"}`}
+          aria-live="polite"
+          style={{ ["--c" as string]: sp.color }}
+        >
+          <span className="status-in" key={`${status.who}:${status.text}`}>
+            <span className="chip">
+              <Pawn color={sp.color} mark={sp.mark as Mark} size={19} />
+            </span>
+            {status.text}
+          </span>
         </div>
         <nav className="dock" aria-label="Game controls">
           <button type="button" className="key" onClick={toggleView} title={view === "iso" ? "Look straight down (V)" : "Back to the 3D view (V)"}>
@@ -528,6 +697,10 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
             className={`key key-roll${holding ? " is-holding" : ""}`}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
+              if (setting) {
+                scene.skipIntro();
+                return;
+              }
               e.currentTarget.setPointerCapture(e.pointerId);
               startHold();
             }}
@@ -536,14 +709,14 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
             onClick={(e) => {
               if (e.detail === 0) roll(); // keyboard activation
             }}
-            disabled={!canRoll && !holding}
-            style={{ ["--c" as string]: cur.color }}
-            aria-label={canRoll ? `Roll for ${cur.name}` : "Waiting"}
+            disabled={!canRoll && !holding && !setting}
+            style={{ ["--c" as string]: cur.color, ["--on" as string]: onColor(cur.color) }}
+            aria-label={setting ? "Skip the board set-up" : canRoll ? `Roll for ${cur.name}` : "Waiting"}
           >
             <DieFace value={lastRoll ?? 6} size={30} />
             <span className="roll-text">
-              {holding ? "Shake!" : canRoll ? "Roll" : cur.kind === "cpu" && !state.winner ? `${cur.name}…` : "Wait"}
-              <small>{holding ? "let go to throw" : canRoll ? (humans > 1 ? says(cur.name, "your turn", `${cur.name}'s turn`) : "hold to shake") : busy ? "moving" : cur.kind === "cpu" ? "bot turn" : "paused"}</small>
+              {setting ? "Skip" : holding ? "Shake!" : canRoll ? "Roll" : cur.kind === "cpu" && !state.winner ? `${cur.name}…` : "Wait"}
+              <small>{setting ? "the set-up" : holding ? "let go to throw" : canRoll ? (humans > 1 ? says(cur.name, "your turn", `${cur.name}'s turn`) : "hold to shake") : busy ? "moving" : cur.kind === "cpu" ? "bot turn" : "paused"}</small>
             </span>
           </button>
           <button type="button" className="key" onClick={() => rotate(1)} title="Rotate the board right (→)">
@@ -558,18 +731,6 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
           </button>
         </nav>
       </footer>
-
-      {handoff !== null && state.winner === null && (
-        <div className="handoff" aria-live="assertive" style={{ ["--c" as string]: state.players[handoff].color }}>
-          <span className="chip chip-lg">
-            <Pawn color={state.players[handoff].color} mark={state.players[handoff].mark as Mark} size={38} />
-          </span>
-          <div>
-            <strong>{says(state.players[handoff].name, "Your turn", `${state.players[handoff].name}'s turn`)}</strong>
-            <span>{says(state.players[handoff].name, "Grab the device", `Pass the device to ${state.players[handoff].name}`)}</span>
-          </div>
-        </div>
-      )}
 
       {confirm && (
         <div className="win-scrim" onPointerDown={(e) => e.target === e.currentTarget && setConfirm(null)}>

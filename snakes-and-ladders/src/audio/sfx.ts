@@ -337,13 +337,34 @@ const sounds = {
     [392, 523, 659, 784, 1047].forEach((f, i) => marimba(f, i * 0.05, 0.13));
     bell(1568, 0.27, 0.07, 1);
   },
+  /** A row of tiles laid on the board: soft clatter and a marimba note that climbs row by row. */
+  tileRow(row: number) {
+    const scale = [392, 440, 523, 587, 659, 784, 880, 1047, 1175, 1319];
+    marimba(scale[Math.max(0, Math.min(9, row))], 0, 0.1);
+    clack(0.12, 0, 1.3);
+    clack(0.08, 0.05, 1.5);
+  },
+  flagUp() {
+    bell(2093, 0, 0.05, 0.9);
+    hiss(0.18, { freq: 2600, to: 5200, q: 2, vol: 0.05, attack: 0.04 });
+  },
+  /** A wooden ladder set down on the board. */
+  place() {
+    const v = 0.9 + Math.random() * 0.2;
+    knock(150 * v, 0.32);
+    clack(0.18, 0.03, 0.8 * v);
+  },
+  /** A snake gliding onto the board. */
+  slither() {
+    hiss(0.42, { freq: 2600, to: 5600, q: 2.2, vol: 0.07, attack: 0.12 });
+  },
   whoosh() {
     hiss(0.38, { freq: 300, to: 2200, q: 1.6, vol: 0.13, attack: 0.12 });
   },
 };
 
 // Stop the same sound from stacking if it is triggered many times in a row.
-const minGap: Partial<Record<keyof typeof sounds, number>> = { button: 0.03, land: 0.05, diceLand: 0.05, rattle: 0.05 };
+const minGap: Partial<Record<keyof typeof sounds, number>> = { slither: 0.06, place: 0.04, button: 0.03, land: 0.05, diceLand: 0.05, rattle: 0.05 };
 const lastPlayed = new Map<string, number>();
 
 type Sounds = typeof sounds;

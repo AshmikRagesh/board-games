@@ -41,6 +41,9 @@ const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const easeIn = (t: number) => t * t * t;
 const linear = (t: number) => t;
 const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
+/** Overshoots a little, then settles: things that pop into place. */
+const backOut = (t: number) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
+const sineInOut = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * t);
 
 const ISO_EL = THREE.MathUtils.degToRad(33);
 /**
@@ -862,11 +865,61 @@ interface SnakeRig {
   forward: THREE.Vector3;
   rest: THREE.Vector3;
   path: Path3;
+  body: SnakeBody;
 }
 
 interface LadderRig {
   path: Path3;
   rungs: number;
+  /** The parts, kept so the ladder can grow from its foot to its top at the start of a game. */
+  grow: LadderParts;
+}
+
+interface LadderParts {
+  group: THREE.Group;
+  rails: { mesh: THREE.Mesh; curve: THREE.Curve<THREE.Vector3> }[];
+  /** Index entries per length segment of a rail. */
+  stride: number;
+  segs: number;
+  /** A rounded tip on each rail's growing end, so the open tube never shows. */
+  tips: THREE.Mesh[];
+  rungs: { mesh: THREE.Mesh; u: number }[];
+  feet: { mesh: THREE.Mesh; end: 0 | 1 }[];
+  top: THREE.Vector3;
+}
+
+/** The body as built, kept so the snake can slither onto the board at the start of a game. */
+interface SnakeBody {
+  mesh: THREE.Mesh;
+  spine: THREE.CatmullRomCurve3;
+  radius: (t: number) => number;
+  segs: number;
+  /** Index entries per body segment (one ring of quads). */
+  stride: number;
+}
+
+/**
+ * Called as the board sets itself up at the start of a game, so the game can play sounds.
+ * Indexes count in the order the pieces arrive.
+ */
+export interface IntroHooks {
+  onRow?: (row: number) => void;
+  onFlag?: () => void;
+  onLadder?: (i: number) => void;
+  onSnake?: (i: number) => void;
+  onPawn?: (i: number) => void;
+  onDie?: (strength: number) => void;
+}
+
+/** One piece's part in the set-up: runs for `dur` ms from `at`, with an optional cue on the way. */
+interface IntroStep {
+  at: number;
+  dur: number;
+  run: (k: number) => void;
+  /** Fires once when the step passes this point (0..1), unless the set-up is skipped. */
+  cueAt?: number;
+  cue?: () => void;
+  k: number;
 }
 
 export interface MoveHooks {
@@ -912,6 +965,15 @@ export class BoardScene {
   private overlay: HTMLDivElement;
   private shakeAmp = 0;
   private rattling = false;
+  private flag!: THREE.Group;
+  private flagCloth!: THREE.Mesh;
+  /** The coloured frame round each snake-head square, by square. */
+  private headFrames = new Map<number, THREE.Mesh>();
+  /** How many squares have their number printed, counted along the path (all of them outside the set-up). */
+  private numbersShown = { value: 1000 };
+  /** The set-up animation, while it plays. */
+  private introFresh = false;
+  private introRun: { advance: (ms: number) => void; finish: () => void } | null = null;
 
   // camera state
   private az = THREE.MathUtils.degToRad(-45);
@@ -1040,6 +1102,24 @@ export class BoardScene {
 
     // Numbers are painted on a transparent sheet that lies on the tile tops.
     this.numbers = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+    // While the board sets itself up, each number is printed the moment its tile lands: the
+    // sheet works out which square it is drawing and hides the ones still to come.
+    this.numbers.onBeforeCompile = (sh) => {
+      sh.uniforms.uShown = this.numbersShown;
+      sh.vertexShader = sh.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vSq;")
+        .replace("#include <uv_vertex>", "#include <uv_vertex>\nvSq = uv;");
+      sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec2 vSq;\nuniform float uShown;").replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+        {
+          float row = floor(clamp(vSq.y, 0.0, 0.999) * 10.0);
+          float col = floor(clamp(vSq.x, 0.0, 0.999) * 10.0);
+          float idx = row * 10.0 + (mod(row, 2.0) < 0.5 ? col : 9.0 - col);
+          diffuseColor.a *= clamp((uShown - idx) * 0.5, 0.0, 1.0);
+        }`,
+      );
+    };
     const sheet = fxOnly(new THREE.Mesh(new THREE.PlaneGeometry(10, 10), this.numbers));
     sheet.rotation.x = -Math.PI / 2;
     sheet.position.y = 0.004;
@@ -1094,6 +1174,8 @@ export class BoardScene {
     const f = sqPos(100);
     flag.position.set(f.x - 0.32, 0, f.z - 0.32);
     flag.rotation.y = -Math.PI / 5;
+    this.flag = flag;
+    this.flagCloth = cloth;
 
     this.scene.add(plinth, frame, this.tiles, sheet, pad, well, label, flag);
   }
@@ -1251,11 +1333,13 @@ export class BoardScene {
   }
 
   setBoard(board: BoardLayout) {
+    this.skipIntro();
     this.board = board;
     this.paintNumbers();
     disposeTree(this.props);
     this.ladders.clear();
     this.snakes.clear();
+    this.headFrames.clear();
     board.ladders.forEach(([f, t]) => this.addLadder(f, t));
     // Snakes lie flat on the board and never touch (the layouts guarantee room for that). Long
     // snakes go down first and get the widest curves; each later one picks the liveliest curve
@@ -1283,6 +1367,7 @@ export class BoardScene {
       frame.position.copy(sqPos(h)).setY(0.002);
       frame.receiveShadow = true;
       this.props.add(frame);
+      this.headFrames.set(h, frame);
     });
     this.refreshTiles();
     this.requestRender();
@@ -1312,17 +1397,27 @@ export class BoardScene {
     const rungMat = paint(th.railStyle === "bamboo" ? th.rail : th.rung);
     const footMat = paint(th.rail);
     const g = new THREE.Group();
+    const RAIL_SEGS = 72;
+    const RAIL_RADIAL = 14;
+    const parts: LadderParts = { group: g, rails: [], stride: RAIL_RADIAL * 6, segs: RAIL_SEGS, tips: [], rungs: [], feet: [], top: B };
+    const tipGeo = new THREE.SphereGeometry(0.058, 14, 10);
     for (const s of [-1, 1]) {
       const off = perp.clone().multiplyScalar(half * s);
       const rail = new THREE.CatmullRomCurve3(
         Array.from({ length: 33 }, (_, i) => center.getPointAt(i / 32).add(off)),
       );
-      const mesh = new THREE.Mesh(new THREE.TubeGeometry(rail, 72, 0.058, 14), railMat);
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(rail, RAIL_SEGS, 0.058, RAIL_RADIAL), railMat);
       g.add(mesh);
-      for (const end of [0, 1]) {
+      parts.rails.push({ mesh, curve: rail });
+      const tip = new THREE.Mesh(tipGeo, railMat);
+      tip.visible = false;
+      g.add(tip);
+      parts.tips.push(tip);
+      for (const end of [0, 1] as const) {
         const foot = new THREE.Mesh(new RoundedBoxGeometry(0.17, 0.1, 0.17, 1, 0.03), footMat);
         foot.position.copy(center.getPointAt(end).add(off)).setY(0.04);
         g.add(foot);
+        parts.feet.push({ mesh: foot, end });
       }
     }
     const rungs = Math.max(3, Math.round(arc / 0.3));
@@ -1334,12 +1429,17 @@ export class BoardScene {
       rung.position.copy(center.getPointAt(k / rungs));
       rung.rotation.y = yaw;
       g.add(rung);
+      parts.rungs.push({ mesh: rung, u: k / rungs });
     }
     g.traverse((o) => {
       o.castShadow = true;
     });
     this.props.add(g);
-    this.ladders.set(from, { path: { at: (u) => center.getPointAt(clamp01(u)).add(new THREE.Vector3(0, 0.03, 0)), length: arc }, rungs });
+    this.ladders.set(from, {
+      path: { at: (u) => center.getPointAt(clamp01(u)).add(new THREE.Vector3(0, 0.03, 0)), length: arc },
+      rungs,
+      grow: parts,
+    });
   }
 
   /** Height of whatever lies on the board at p (a snake's back or head), so pawns stand on top. */
@@ -1470,6 +1570,7 @@ export class BoardScene {
       jaw,
       forward: fwd,
       rest: headG.position.clone(),
+      body: { mesh: body, spine, radius, segs, stride: radial * 6 },
       path: {
         at: (u) => {
           const t = clamp01(u);
@@ -1497,6 +1598,7 @@ export class BoardScene {
   // ================================================================ tokens
 
   setPlayers(players: Player[], positions: number[]) {
+    this.skipIntro();
     for (const t of this.tokens) {
       this.scene.remove(t);
       disposeTree(t);
@@ -1550,6 +1652,286 @@ export class BoardScene {
       rig.position.y = Math.sin(Math.PI * t) * 0.3;
       rig.rotation.y = easeInOut(t) * Math.PI * 2;
     });
+  }
+
+  // ================================================================ set-up
+
+  /**
+   * The board sets itself up at the start of a game, like a set of pieces laid out one by one:
+   * the tiles drop in along the path from 1 to 100, each number printed as its tile lands, the
+   * flag goes up on 100, the ladders fly out of the Start box to their squares, the snakes
+   * slither in head first, then the pawns drop onto Start and the die into its tray.
+   * Resolves when everything is in place, or as soon as skipIntro() cuts it short.
+   */
+  intro(hooks: IntroHooks = {}): Promise<void> {
+    this.skipIntro();
+    const board = this.board;
+    if (!board || this.reduced) return Promise.resolve();
+    const steps: IntroStep[] = [];
+    const add = (at: number, dur: number, run: (k: number) => void, cueAt?: number, cue?: () => void) =>
+      steps.push({ at, dur, run, cueAt, cue, k: -1 });
+    const m = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const sc = new THREE.Vector3();
+    const at3 = new THREE.Vector3();
+
+    // ---- tiles, in path order: each one tips in from above and lands with a little squash
+    const TILE_AT = 120;
+    const TILE_GAP = 7;
+    const TILE_DUR = 300;
+    const TILE_LAND = 0.5;
+    const tileAt = (sq: number) => TILE_AT + (sq - 1) * TILE_GAP;
+    const tileLanded = (sq: number) => tileAt(sq) + TILE_DUR * TILE_LAND;
+    for (let sq = 1; sq <= 100; sq++) {
+      const home = sqPos(sq);
+      const { row } = squareToCell(sq);
+      // rows run back and forth, so each row's tiles tip in from the side the path comes from
+      const axis = new THREE.Vector3(0, 0, row % 2 ? -1 : 1);
+      add(
+        tileAt(sq),
+        TILE_DUR,
+        (k) => {
+          if (k <= 0) m.makeScale(0, 0, 0);
+          else if (k >= 1) m.makeTranslation(home.x, -0.13, home.z);
+          else if (k < TILE_LAND) {
+            const f = k / TILE_LAND;
+            sc.setScalar(0.5 + 0.5 * easeOut(f));
+            at3.set(home.x, -0.13 + 1.5 * (1 - f * f), home.z);
+            m.compose(at3, q.setFromAxisAngle(axis, (1 - easeOut(f)) * 0.9), sc);
+          } else {
+            const w = wobble((k - TILE_LAND) / (1 - TILE_LAND)) * 0.35;
+            sc.set(1 + w * 0.4, 1 - w, 1 + w * 0.4);
+            at3.set(home.x, -0.26 + 0.13 * sc.y, home.z);
+            m.compose(at3, q.identity(), sc);
+          }
+          this.tiles.setMatrixAt(sq - 1, m);
+          this.tiles.instanceMatrix.needsUpdate = true;
+        },
+        sq % 10 === 1 ? TILE_LAND : undefined,
+        sq % 10 === 1 ? () => hooks.onRow?.(row) : undefined,
+      );
+    }
+    add(tileLanded(1) - TILE_GAP, TILE_GAP * 103, (k) => (this.numbersShown.value = k * 103));
+    for (const [sq, frame] of this.headFrames) {
+      add(tileLanded(sq), 280, (k) => {
+        frame.visible = k > 0;
+        frame.scale.setScalar(Math.max(0.001, backOut(k)));
+      });
+    }
+    add(
+      tileLanded(100),
+      420,
+      (k) => {
+        this.flag.visible = k > 0;
+        this.flag.scale.set(1, Math.max(0.001, backOut(clamp01(k / 0.6))), 1);
+        const u = Math.max(0.001, easeOut(clamp01((k - 0.35) / 0.65)));
+        this.flagCloth.scale.set(u, 1, 1);
+        this.flagCloth.position.x = 0.31 * u;
+      },
+      0,
+      () => hooks.onFlag?.(),
+    );
+
+    // ---- ladders: each one grows up out of its foot square, rung by rung, to its top square
+    const L_AT = 430;
+    const L_GAP = 80;
+    const ladders = board.ladders.slice().sort((x, y) => x[0] - y[0]);
+    ladders.forEach(([from, to], i) => {
+      const rig = this.ladders.get(from);
+      if (!rig) return;
+      const { group, rails, stride, segs, tips, rungs, feet, top } = rig.grow;
+      const dur = 240 + rig.path.length * 42;
+      const pop = (x: number) => Math.max(0.001, backOut(clamp01(x)));
+      add(
+        Math.max(L_AT + i * L_GAP, tileLanded(from), tileLanded(to) - dur * 0.8),
+        dur,
+        (k) => {
+          group.visible = k > 0;
+          if (k <= 0) return;
+          const u = k >= 1 ? 1 : sineInOut(k);
+          rails.forEach(({ mesh, curve }, n) => {
+            mesh.geometry.setDrawRange(0, k >= 1 ? Infinity : Math.max(1, Math.ceil(u * segs)) * stride);
+            tips[n].visible = k < 1;
+            if (k < 1) curve.getPointAt(u, tips[n].position);
+          });
+          for (const r of rungs) r.mesh.scale.setScalar(pop((u - r.u) / 0.08));
+          for (const f of feet) f.mesh.scale.setScalar(f.end === 0 ? pop(k / 0.18) : pop((k - 0.86) / 0.14));
+        },
+        0.9,
+        () => {
+          hooks.onLadder?.(i);
+          this.puff(top, "#ffffff", 0.8);
+        },
+      );
+    });
+
+    // ---- snakes: each grows out of its tail square and slithers up to its head square
+    const snakes = board.snakes.slice().sort((a, b) => a[0] - b[0]);
+    const S_GAP = Math.min(110, 800 / Math.max(1, snakes.length));
+    const S_AT = Math.max(L_AT + ladders.length * L_GAP * 0.6, tileLanded(100));
+    const look = new THREE.Vector3();
+    snakes.forEach(([h], j) => {
+      const rig = this.snakes.get(h);
+      if (!rig) return;
+      const { mesh, spine, radius, segs, stride } = rig.body;
+      const neck = radius(0);
+      const dur = 360 + rig.path.length * 40;
+      const at = S_AT + j * S_GAP;
+      const side = j % 2 ? 1 : -1;
+      add(
+        at,
+        dur,
+        (k) => {
+          mesh.visible = rig.head.visible = k > 0;
+          if (k <= 0) return;
+          if (k >= 1) {
+            mesh.geometry.setDrawRange(0, Infinity);
+            rig.head.position.copy(rig.rest);
+            rig.head.quaternion.copy(rig.restQuat);
+            rig.head.scale.setScalar(HEAD_SCALE);
+            return;
+          }
+          // u runs down the spine from the tail (1) to the head (0); the body is laid behind the head
+          const u = (1 - k) ** 2;
+          mesh.geometry.setDrawRange(Math.floor(u * segs) * stride, Infinity);
+          spine.getPointAt(u, rig.head.position);
+          spine.getTangentAt(u, look).setY(0).normalize().negate();
+          rig.head.lookAt(at3.copy(rig.head.position).add(look));
+          rig.head.rotateY(Math.sin(k * Math.PI * 7) * 0.32 * (1 - k) * side);
+          rig.head.scale.setScalar(HEAD_SCALE * THREE.MathUtils.clamp(radius(u) / neck, 0.3, 1) * clamp01(k / 0.05));
+        },
+        0,
+        () => hooks.onSnake?.(j),
+      );
+      // once in place, a flick of the tongue
+      add(at + dur, 320, (k) => rig.tongue.scale.setScalar(Math.max(0.001, Math.sin(Math.PI * k))));
+    });
+
+    // ---- pawns drop onto Start one after another, then the die into its tray
+    const P_AT = S_AT + snakes.length * S_GAP * 0.5 + 120;
+    const P_GAP = 100;
+    const P_DUR = 440;
+    const P_LAND = 0.45;
+    this.tokens.forEach((tok, i) => {
+      const body = tok.userData.rig as THREE.Group;
+      const home = this.slot(i);
+      const color = this.players[i].color;
+      add(
+        P_AT + i * P_GAP,
+        P_DUR,
+        (k) => {
+          tok.visible = k > 0;
+          if (k < P_LAND) {
+            const f = k / P_LAND;
+            tok.position.set(home.x, home.y + 2.8 * (1 - f * f), home.z);
+            tok.scale.setScalar(0.6 + 0.4 * easeOut(f));
+            body.scale.set(0.92, 1.12, 0.92);
+            body.rotation.y = (1 - f) * Math.PI;
+          } else {
+            const w = k >= 1 ? 0 : wobble((k - P_LAND) / (1 - P_LAND)) * 0.3;
+            tok.position.copy(home);
+            tok.scale.setScalar(1);
+            body.scale.set(1 + w, 1 - w, 1 + w);
+            body.rotation.y = 0;
+          }
+        },
+        P_LAND,
+        () => {
+          hooks.onPawn?.(i);
+          this.puff(home, color, 1.1);
+        },
+      );
+    });
+    const D_AT = P_AT + this.tokens.length * P_GAP + 60;
+    const D_DUR = 620;
+    const dieEnd = this.die.position.clone();
+    const dieQ = this.die.quaternion.clone();
+    const axis = new THREE.Vector3(0.4, 0.2, -0.7).normalize();
+    const bounces: [number, number, number][] = [[0.42, 0.66, 0.5], [0.66, 0.82, 0.18], [0.82, 0.92, 0.05]];
+    const height = (t: number) => {
+      if (t < 0.42) return 3 * (1 - (t / 0.42) ** 2);
+      for (const [a, b, hh] of bounces) if (t < b) return 4 * hh * ((t - a) / (b - a)) * (1 - (t - a) / (b - a));
+      return 0;
+    };
+    add(D_AT, D_DUR, (k) => {
+      this.die.visible = k > 0;
+      this.die.position.copy(dieEnd).setY(dieEnd.y + height(k));
+      this.die.quaternion.copy(dieQ).premultiply(q.setFromAxisAngle(axis, Math.PI * 4 * (1 - k) ** 1.6));
+    });
+    [1, 0.5, 0.2, 0.08].forEach((strength, n) => {
+      const t = n === 0 ? 0.42 : bounces[n - 1][1];
+      add(D_AT + t * D_DUR, 1, () => {}, 0, () => {
+        hooks.onDie?.(strength);
+        if (n === 0) this.puff(new THREE.Vector3(dieEnd.x, -0.09, dieEnd.z), "#ffffff", 0.9);
+      });
+    });
+
+    const total = Math.max(...steps.map((s) => s.at + s.dur));
+    // Shaders and textures for every piece get ready now, while the whole board still shows, so
+    // nothing has to load in the middle of the animation.
+    this.warmUp();
+    return new Promise((resolve) => {
+      const apply = (ms: number, quiet: boolean) => {
+        for (const s of steps) {
+          const k = clamp01((ms - s.at) / s.dur);
+          if (k === s.k) continue;
+          s.run(k);
+          if (!quiet && s.cue && s.k <= s.cueAt! && k > s.cueAt!) s.cue();
+          s.k = k;
+        }
+      };
+      // The set-up keeps its own clock, moved on frame by frame (see frame). A slow frame then
+      // only holds the animation for a moment; it never jumps ahead and skips pieces.
+      let elapsed = 0;
+      const run = {
+        advance: (ms: number) => {
+          elapsed = Math.min(total, elapsed + ms);
+          apply(elapsed, false);
+          if (elapsed >= total) run.finish();
+        },
+        finish: () => {
+          if (this.introRun !== run) return;
+          this.introRun = null;
+          apply(total, true);
+          this.numbersShown.value = 1000;
+          this.requestRender();
+          resolve();
+        },
+      };
+      this.introRun = run;
+      // Clear the board before the next frame is drawn, so nothing shows ahead of its turn.
+      apply(0, true);
+      this.introFresh = true;
+      this.requestRender();
+    });
+  }
+
+  /** Compile every shader and upload every texture the board uses, so first sight costs nothing. */
+  private warmUp() {
+    this.updateCamera();
+    this.renderer.compile(this.scene, this.camera);
+    // compile() misses the outline and shadow passes, so draw one real frame too, with the
+    // (see-through) dust rings switched on, since they only show up mid-animation.
+    const rings = this.dust.filter((d) => !d.visible);
+    for (const d of rings) {
+      d.visible = true;
+      (d.material as THREE.MeshBasicMaterial).opacity = 0;
+    }
+    this.ink.render(this.renderer, this.scene, this.camera);
+    for (const d of rings) d.visible = false;
+    this.scene.traverse((o) => {
+      const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (!mat) return;
+      for (const m of Array.isArray(mat) ? mat : [mat]) {
+        const tm = m as THREE.MeshStandardMaterial;
+        for (const t of [tm.map, tm.bumpMap]) if (t) this.renderer.initTexture(t);
+      }
+    });
+  }
+
+  /** Puts every piece straight into place if the set-up is still playing. */
+  skipIntro() {
+    this.introRun?.finish();
   }
 
   // ================================================================ dice
@@ -2281,7 +2663,13 @@ export class BoardScene {
       }
     }
 
-    let alive = this.tweens.length > 0 || this.dragging;
+    if (this.introRun) {
+      // The first frame only draws the cleared board; after that at most one frame's time a step.
+      this.introRun.advance(this.introFresh ? 0 : Math.min(dt * 1000, 50));
+      this.introFresh = false;
+    }
+
+    let alive = this.tweens.length > 0 || this.dragging || !!this.introRun;
     if (this.attract) {
       this.az += dt * 0.16;
       alive = true;
