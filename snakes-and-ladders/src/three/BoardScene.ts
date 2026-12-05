@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import type { BoardLayout } from "../game/boards.ts";
 import { markPath, type Mark } from "../game/players.ts";
 import { squareToCell, type MoveResult, type Player } from "../game/rules.ts";
@@ -42,6 +43,15 @@ const linear = (t: number) => t;
 const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
 
 const ISO_EL = THREE.MathUtils.degToRad(33);
+/**
+ * Phones (a tall, narrow frame): the 3D view rests square-on with Start at the bottom and a
+ * steeper tilt, so the board spans the whole width and the numbers read upright.
+ */
+const COMPACT_EL = THREE.MathUtils.degToRad(56);
+const TMP_V = new THREE.Vector3();
+/** How close the camera leans in on a moving pawn on a phone. */
+const FOLLOW_ZOOM = 1.75;
+const MAX_ZOOM = 3;
 const TOP_EL = THREE.MathUtils.degToRad(89.4);
 const TAU = Math.PI * 2;
 const QUARTER = Math.PI / 2;
@@ -103,14 +113,60 @@ for (const x of [-5.75, 5.75]) for (const z of [-5.75, 7.15]) for (const y of [-
 
 // ---------------------------------------------------------------- shared materials
 
-const RAMP = (() => {
-  const t = new THREE.DataTexture(new Uint8Array([110, 190, 255]), 3, 1, THREE.RedFormat);
-  t.minFilter = t.magFilter = THREE.NearestFilter;
-  t.needsUpdate = true;
-  return t;
+/**
+ * Painted surfaces with real light and shade: each face turns lighter or darker with the light
+ * falling on it and picks up soft reflections from the room, so every piece reads as solid.
+ */
+const paint = (color: THREE.ColorRepresentation, map?: THREE.Texture, extra: THREE.MeshStandardMaterialParameters = {}) =>
+  new THREE.MeshStandardMaterial({ color, map: map ?? null, roughness: 0.55, ...extra });
+/** Lacquered, glossy pieces: pawns, the die, snakes. */
+const gloss = (color: THREE.ColorRepresentation, map?: THREE.Texture, extra: THREE.MeshPhysicalMaterialParameters = {}) =>
+  new THREE.MeshPhysicalMaterial({ color, map: map ?? null, roughness: 0.35, clearcoat: 0.8, clearcoatRoughness: 0.15, ...extra });
+
+/**
+ * Relief for the snake skins: a domed scale for every scale drawn on the skin, and wide belly
+ * plates, in the same layout, so the scales catch the light. Shared by every snake.
+ */
+const SCALE_BUMP = (() => {
+  let tex: THREE.CanvasTexture | null = null;
+  return () => {
+    if (tex) return tex;
+    const S = 256;
+    const mid = S / 2;
+    tex = canvasTex(S, S, (g) => {
+      g.fillStyle = "#404040";
+      g.fillRect(0, 0, S, S);
+      const sw = 16;
+      const sh = 13;
+      for (let row = 0; row * sh < S + sh; row++) {
+        const y = row * sh;
+        if (Math.abs(y - mid) < 34) continue;
+        for (let x = (row % 2) * (sw / 2) - sw; x < S + sw; x += sw) {
+          const grad = g.createRadialGradient(x, y - 2, 0, x, y, sw * 0.62);
+          grad.addColorStop(0, "#e8e8e8");
+          grad.addColorStop(0.7, "#a0a0a0");
+          grad.addColorStop(1, "#505050");
+          g.fillStyle = grad;
+          g.beginPath();
+          g.ellipse(x, y, sw * 0.6, sh * 0.62, 0, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      for (let x = 0; x < S; x += 12) {
+        const grad = g.createLinearGradient(x, 0, x + 12, 0);
+        grad.addColorStop(0, "#d0d0d0");
+        grad.addColorStop(0.85, "#9a9a9a");
+        grad.addColorStop(1, "#505050");
+        g.fillStyle = grad;
+        g.fillRect(x, mid - 30, 12, 60);
+      }
+    });
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    return tex;
+  };
 })();
-const toon = (color: THREE.ColorRepresentation, map?: THREE.Texture) =>
-  new THREE.MeshToonMaterial({ color, gradientMap: RAMP, map: map ?? null });
 
 function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
   const c = document.createElement("canvas");
@@ -463,12 +519,12 @@ function snakeHead(style: SkinStyle, base: string, band: string) {
   const gummy = style === "swirl";
   const ST = 40;
   const ARC = 22;
-  const mouthPink = toon("#D9506E");
-  const ink = toon(PAL.ink);
-  const white = toon("#FFFDF6");
+  const mouthPink = paint("#D9506E");
+  const ink = paint(PAL.ink);
+  const white = paint("#FFFDF6", undefined, { roughness: 0.18 });
 
   // Skull: over the top from one mouth corner to the other, closed by a pink palate.
-  const skin = toon("#ffffff", headTexture(style, base, band));
+  const skin = gloss("#ffffff", headTexture(style, base, band), { roughness: 0.42, clearcoat: 0.4, clearcoatRoughness: 0.3 });
   const skull = new THREE.Mesh(loftStrip((s) => arcPoints(s, -mouthAngle(s), mouthAngle(s), ARC), ST), skin);
   const palate = new THREE.Mesh(
     loftStrip((s) => {
@@ -487,7 +543,7 @@ function snakeHead(style: SkinStyle, base: string, band: string) {
   jawParts.position.copy(hinge).multiplyScalar(-1);
   const chin = new THREE.Mesh(
     loftStrip((s) => arcPoints(s, mouthAngle(s), Math.PI * 2 - mouthAngle(s), 12), ST),
-    toon(bellyOf(base)),
+    paint(bellyOf(base)),
   );
   const floor = new THREE.Mesh(
     loftStrip((s) => {
@@ -524,8 +580,8 @@ function snakeHead(style: SkinStyle, base: string, band: string) {
 
   // Eyes sit in the sides of the skull under a heavy brow: white, an amber iris, a slit pupil.
   const ER = 0.074;
-  const iris = toon(gummy ? "#4A2A1E" : style === "rings" ? "#3FC1B0" : "#F5B83A");
-  const brow = toon(shade(base, 0.94));
+  const iris = paint(gummy ? "#4A2A1E" : style === "rings" ? "#3FC1B0" : "#F5B83A", undefined, { roughness: 0.18 });
+  const brow = paint(shade(base, 0.94));
   const se = 0.42;
   const th = 0.86; // radians from the top of the head
   for (const sd of [-1, 1]) {
@@ -565,7 +621,7 @@ function snakeHead(style: SkinStyle, base: string, band: string) {
   }
 
   const tongue = new THREE.Group();
-  const tMat = toon("#D8294F");
+  const tMat = paint("#D8294F");
   const stem = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.2), tMat);
   stem.position.z = 0.1;
   tongue.add(stem);
@@ -689,6 +745,20 @@ class InkPass {
           uniform sampler2D tColor, tNormal, tDepth;
           uniform vec2 texel; uniform vec3 ink; uniform float depthScale;
           float D(vec2 o){ return texture2D(tDepth, vUv + o * texel).x; }
+          vec3 neutral(vec3 color){
+            const float start = 0.8 - 0.04;
+            const float desat = 0.15;
+            float x = min(color.r, min(color.g, color.b));
+            float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+            color -= offset;
+            float peak = max(color.r, max(color.g, color.b));
+            if (peak < start) return color;
+            const float dd = 1.0 - start;
+            float newPeak = 1.0 - dd * dd / (peak + dd - start);
+            color *= newPeak / peak;
+            float g = 1.0 - 1.0 / (desat * (peak - newPeak) + 1.0);
+            return mix(color, vec3(newPeak), g);
+          }
           vec3 N(vec2 o){ return texture2D(tNormal, vUv + o * texel).xyz * 2.0 - 1.0; }
           void main(){
             vec4 col = texture2D(tColor, vUv);
@@ -703,9 +773,13 @@ class InkPass {
             // Silhouettes get a full, near-ink line (that's what makes it read as a drawing);
             // the ink is warmed by the colour it edges, and creases (tile bevels, rungs, folds)
             // draw a little lighter so small boards don't turn into a mesh of black.
-            vec3 line = mix(col.rgb * 0.1, ink, 0.65);
+            // Pieces and board get a gentle highlight roll-off (Khronos PBR Neutral), so glossy
+            // highlights never burn out; the empty page behind them keeps its exact colour.
+            vec3 c = col.rgb;
+            if (d < 0.9999) c = neutral(c);
+            vec3 line = mix(c * 0.1, ink, 0.65);
             float e = max(de, nEdge * 0.7);
-            gl_FragColor = vec4(mix(col.rgb, line, e), 1.0);
+            gl_FragColor = vec4(mix(c, line, e), 1.0);
             #include <colorspace_fragment>
           }`,
         depthTest: false,
@@ -834,7 +908,7 @@ export class BoardScene {
   private confettiUntil = 0;
   private theme: Theme = THEMES[0];
   private board: BoardLayout | null = null;
-  private mat = {} as Record<"plinth" | "frame" | "pad" | "well" | "flag", THREE.MeshToonMaterial>;
+  private mat = {} as Record<"plinth" | "frame" | "pad" | "well" | "flag", THREE.MeshStandardMaterial>;
   private overlay: HTMLDivElement;
   private shakeAmp = 0;
   private rattling = false;
@@ -850,8 +924,18 @@ export class BoardScene {
   /** 0 in the 3D view, 1 in the top view: eases the board, the fit and the shadows between the two. */
   private topness = 0;
   private sun!: THREE.DirectionalLight;
+  private env: THREE.Texture;
   private frameRect: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private extentCache = new Map<number, { hx: number; hy: number }>();
+  /** A tall, narrow frame (a phone held upright). */
+  private compact = false;
+  /** Screen offset (CSS px) of the board inside its frame, for looking around when zoomed in. */
+  private pan = new THREE.Vector2();
+  /** Pixels per world unit at zoom 1, from the last fit. */
+  private ppuBase = 1;
+  /** On phones the camera follows the moving pawn, then settles back on the view saved here. */
+  private follow: THREE.Object3D | null = null;
+  private settle: { zoom: number; pan: THREE.Vector2 } | null = null;
 
   private tweens: Tween[] = [];
   private queued = false;
@@ -877,13 +961,22 @@ export class BoardScene {
     this.reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (this.reduced) this.speed = 0.3;
 
+    // A soft studio room for the pieces to reflect, so rounded things look rounded.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    this.env = pmrem.fromScene(room, 0.04).texture;
+    room.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.env;
+    this.scene.environmentIntensity = 0.45;
+
     this.buildLights();
     this.buildTable();
     this.buildDie();
     this.buildFx();
     this.scene.add(this.props);
 
-    this.marker = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.3, 4), toon("#ffffff"));
+    this.marker = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.3, 4), gloss("#ffffff", undefined, { flatShading: true, roughness: 0.2 }));
     this.marker.rotation.x = Math.PI;
     this.marker.visible = false;
     this.scene.add(this.marker);
@@ -897,14 +990,16 @@ export class BoardScene {
   // ================================================================ build
 
   private buildLights() {
-    this.scene.add(new THREE.HemisphereLight("#ffffff", "#E6D9C2", 1.35));
-    const sun = (this.sun = new THREE.DirectionalLight("#FFF4E2", 2.1));
-    sun.position.set(-5, 13, 7);
+    this.scene.add(new THREE.HemisphereLight("#ffffff", "#E6D9C2", 0.75));
+    // The sun comes in from the side, so every piece has a lit side, a shaded side and a shadow.
+    const sun = (this.sun = new THREE.DirectionalLight("#FFF4E2", 2.5));
+    sun.position.set(-8, 12, 2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 40 });
     sun.shadow.bias = -0.0006;
     sun.shadow.normalBias = 0.025;
+    sun.shadow.radius = 3;
     this.scene.add(sun);
 
     // The table itself: only the shadows show, so the board sits on the page.
@@ -917,11 +1012,11 @@ export class BoardScene {
 
   private buildTable() {
     const th = this.theme;
-    this.mat.plinth = toon(th.plinth);
-    this.mat.frame = toon(th.frame);
-    this.mat.pad = toon(th.pad);
-    this.mat.well = toon("#ffffff", feltTex(th.felt));
-    this.mat.flag = toon("#ffffff", flagTex(th.flag));
+    this.mat.plinth = paint(th.plinth);
+    this.mat.frame = paint(th.frame);
+    this.mat.pad = paint(th.pad);
+    this.mat.well = paint("#ffffff", feltTex(th.felt), { roughness: 1 });
+    this.mat.flag = paint("#ffffff", flagTex(th.flag));
     const plinth = new THREE.Mesh(new RoundedBoxGeometry(11.5, 0.42, 12.9, 3, 0.16), this.mat.plinth);
     plinth.position.set(0, -0.87, 0.7);
     const frame = new THREE.Mesh(new RoundedBoxGeometry(10.9, 0.6, 12.3, 3, 0.14), this.mat.frame);
@@ -932,7 +1027,7 @@ export class BoardScene {
     }
 
     // 100 separate tiles so each one can react when a token lands on it.
-    this.tiles = new THREE.InstancedMesh(new RoundedBoxGeometry(0.92, 0.26, 0.92, 2, 0.06), toon("#ffffff"), 100);
+    this.tiles = new THREE.InstancedMesh(new RoundedBoxGeometry(0.92, 0.26, 0.92, 3, 0.06), paint("#ffffff", undefined, { roughness: 0.6 }), 100);
     this.tiles.castShadow = true;
     this.tiles.receiveShadow = true;
     const m = new THREE.Matrix4();
@@ -985,7 +1080,7 @@ export class BoardScene {
 
     // Finish flag on 100.
     const flag = new THREE.Group();
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 10), toon("#ffffff"));
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 16), paint("#ffffff", undefined, { roughness: 0.3 }));
     pole.position.y = 0.62;
     const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.4, 6, 1), this.mat.flag);
     this.mat.flag.side = THREE.DoubleSide;
@@ -1019,11 +1114,12 @@ export class BoardScene {
           g.fillText("100", x + cell / 2, y + cell - 86);
           continue;
         }
-        // From straight above the numbers are what you read the board by, so they get bigger and
-        // darker there, and the printed motifs (pure decoration) step aside.
-        const top = this.mode === "top";
+        // From straight above, and on a phone's small board, the numbers are what you read the
+        // board by, so they get bigger and darker there, and the printed motifs (pure decoration)
+        // step aside.
+        const top = this.mode === "top" || this.compact;
         g.fillStyle = top ? "rgba(27,23,18,0.92)" : "rgba(27,23,18,0.8)";
-        g.font = `400 ${top ? 68 : 60}px "Bungee", sans-serif`;
+        g.font = `400 ${this.compact ? 74 : top ? 68 : 60}px "Bungee", sans-serif`;
         g.textAlign = "left";
         g.fillText(String(sq), x + 18, y + 14);
         // a little printed motif on some squares, so each theme feels like its own set
@@ -1049,7 +1145,7 @@ export class BoardScene {
       6: [[0.28, 0.24], [0.28, 0.5], [0.28, 0.76], [0.72, 0.24], [0.72, 0.5], [0.72, 0.76]],
     };
     const mats = faces.map((v) =>
-      toon(
+      gloss(
         "#ffffff",
         canvasTex(128, 128, (g) => {
           g.fillStyle = PAL.cream;
@@ -1061,6 +1157,7 @@ export class BoardScene {
             g.fill();
           }
         }),
+        { roughness: 0.3, clearcoat: 0.6 },
       ),
     );
     this.die = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.5, 0.5, 4, 0.09), mats);
@@ -1182,7 +1279,7 @@ export class BoardScene {
     board.snakes.forEach(([h], i) => {
       const color = this.theme.snakes[i % this.theme.snakes.length].base;
       this.tileBase[h - 1].lerp(new THREE.Color(color), 0.22);
-      const frame = new THREE.Mesh(TILE_FRAME.clone(), toon(color)); // props are disposed on rebuild
+      const frame = new THREE.Mesh(TILE_FRAME.clone(), paint(color)); // props are disposed on rebuild
       frame.position.copy(sqPos(h)).setY(0.002);
       frame.receiveShadow = true;
       this.props.add(frame);
@@ -1211,16 +1308,16 @@ export class BoardScene {
     const th = this.theme;
     const railTex = railTexture(th.railStyle, th.rail);
     railTex.repeat.set(Math.max(2, Math.round(arc * (th.railStyle === "candy" ? 3.2 : 1.4))), 1);
-    const railMat = toon("#ffffff", railTex);
-    const rungMat = toon(th.railStyle === "bamboo" ? th.rail : th.rung);
-    const footMat = toon(th.rail);
+    const railMat = paint("#ffffff", railTex, { roughness: th.railStyle === "candy" ? 0.25 : 0.5 });
+    const rungMat = paint(th.railStyle === "bamboo" ? th.rail : th.rung);
+    const footMat = paint(th.rail);
     const g = new THREE.Group();
     for (const s of [-1, 1]) {
       const off = perp.clone().multiplyScalar(half * s);
       const rail = new THREE.CatmullRomCurve3(
         Array.from({ length: 33 }, (_, i) => center.getPointAt(i / 32).add(off)),
       );
-      const mesh = new THREE.Mesh(new THREE.TubeGeometry(rail, 72, 0.058, 8), railMat);
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(rail, 72, 0.058, 14), railMat);
       g.add(mesh);
       for (const end of [0, 1]) {
         const foot = new THREE.Mesh(new RoundedBoxGeometry(0.17, 0.1, 0.17, 1, 0.03), footMat);
@@ -1229,7 +1326,7 @@ export class BoardScene {
       }
     }
     const rungs = Math.max(3, Math.round(arc / 0.3));
-    const rungGeo = new THREE.CylinderGeometry(0.034, 0.034, half * 2, 8);
+    const rungGeo = new THREE.CylinderGeometry(0.034, 0.034, half * 2, 14);
     rungGeo.rotateZ(Math.PI / 2);
     const yaw = Math.atan2(-perp.z, perp.x);
     for (let k = 1; k < rungs; k++) {
@@ -1302,7 +1399,7 @@ export class BoardScene {
     // Our own tube instead of TubeGeometry: the frame is kept level, so v = 0 is always the
     // snake's back and v = 0.5 its belly. Patterns stay on top and the belly stays underneath.
     const segs = Math.round(L * 36) + 60;
-    const radial = 18;
+    const radial = 24;
     const TILE = 0.9; // world units of body per texture repeat
     const posArr: number[] = [];
     const uvArr: number[] = [];
@@ -1344,7 +1441,17 @@ export class BoardScene {
     const skin = skinTexture(style, pal.base, pal.band);
     skin.wrapS = THREE.RepeatWrapping;
     skin.anisotropy = 4;
-    const body = new THREE.Mesh(geo, toon("#ffffff", skin));
+    const gummy = style === "swirl";
+    const body = new THREE.Mesh(
+      geo,
+      gloss("#ffffff", skin, {
+        bumpMap: gummy ? null : SCALE_BUMP(),
+        bumpScale: 1.6,
+        roughness: gummy ? 0.22 : 0.42,
+        clearcoat: gummy ? 1 : 0.4,
+        clearcoatRoughness: gummy ? 0.06 : 0.3,
+      }),
+    );
     body.castShadow = true;
     body.receiveShadow = true;
 
@@ -1432,7 +1539,7 @@ export class BoardScene {
     const tok = this.tokens[i];
     this.marker.visible = !!tok;
     if (!tok) return;
-    (this.marker.material as THREE.MeshToonMaterial).color.set(this.players[i].color);
+    (this.marker.material as THREE.MeshStandardMaterial).color.set(this.players[i].color);
     this.hello(tok);
     this.requestRender();
   }
@@ -1542,6 +1649,15 @@ export class BoardScene {
   async playMove(r: MoveResult, hooks: MoveHooks = {}) {
     const tok = this.tokens[r.player];
     if (!tok) return;
+    this.startFollow(tok);
+    try {
+      await this.animateMove(r, tok, hooks);
+    } finally {
+      this.follow = null; // the camera settles back on its own (see frame)
+    }
+  }
+
+  private async animateMove(r: MoveResult, tok: THREE.Group, hooks: MoveHooks) {
     const color = this.players[r.player].color;
 
     // Anyone left behind on the old square spreads back out.
@@ -1790,16 +1906,25 @@ export class BoardScene {
     this.vaz = 0;
     if (changed) this.paintNumbers();
     const a = { el: this.el, az: this.az, top: this.topness };
-    const el = mode === "top" ? TOP_EL : ISO_EL;
+    const el = mode === "top" ? TOP_EL : this.restEl();
     const top = mode === "top" ? 1 : 0;
     // The top view squares the board up with Start at the bottom, so every number reads the right
-    // way up and the board fills the space. Back in 3D it returns to the corner-on angle.
-    const az = !changed ? a.az : mode === "top" ? TAU * Math.round(a.az / TAU) : cornerOn(a.az);
+    // way up and the board fills the space. Back in 3D it returns to its resting angle.
+    const az = !changed ? a.az : mode === "top" ? TAU * Math.round(a.az / TAU) : this.restAz(a.az);
     this.tween(650, easeInOut, (t) => {
       this.el = THREE.MathUtils.lerp(a.el, el, t);
       this.az = THREE.MathUtils.lerp(a.az, az, t);
       this.setTopness(THREE.MathUtils.lerp(a.top, top, t));
     });
+  }
+
+  /** The 3D view's tilt: steeper on a phone, so the board stands taller on a narrow screen. */
+  private restEl() {
+    return this.compact ? COMPACT_EL : ISO_EL;
+  }
+  /** The 3D view's resting angle nearest az: corner-on, or square-on on a phone. */
+  private restAz(az: number) {
+    return this.compact ? QUARTER * Math.round(az / QUARTER) : cornerOn(az);
   }
 
   private setTopness(v: number) {
@@ -1831,27 +1956,48 @@ export class BoardScene {
 
   /** Back to a clean angle. `front` turns all the way to the side with the Start pad. */
   resetView(front = false) {
-    const a = { az: this.az, el: this.el, z: this.zoom };
+    const a = { az: this.az, el: this.el, z: this.zoom, pan: this.pan.clone() };
     const q = Math.PI / 4;
-    const target =
-      this.mode === "top"
-        ? front
-          ? TAU * Math.round(this.az / TAU)
-          : QUARTER * Math.round(this.az / QUARTER)
-        : front
-          ? -q + TAU * Math.round((this.az + q) / TAU)
-          : Math.round(this.az / QUARTER) * QUARTER - q;
+    const square = this.mode === "top" || this.compact;
+    const target = square
+      ? front
+        ? TAU * Math.round(this.az / TAU)
+        : QUARTER * Math.round(this.az / QUARTER)
+      : front
+        ? -q + TAU * Math.round((this.az + q) / TAU)
+        : Math.round(this.az / QUARTER) * QUARTER - q;
+    const el = this.mode === "top" ? TOP_EL : this.restEl();
+    const still = new THREE.Vector2();
     this.vaz = 0;
+    this.follow = null;
+    this.settle = null;
     this.tween(600, easeInOut, (t) => {
       this.az = THREE.MathUtils.lerp(a.az, target, t);
-      this.el = THREE.MathUtils.lerp(a.el, this.mode === "top" ? TOP_EL : ISO_EL, t);
+      this.el = THREE.MathUtils.lerp(a.el, el, t);
       this.zoom = THREE.MathUtils.lerp(a.z, 1, t);
+      this.pan.lerpVectors(a.pan, still, t);
     });
   }
 
   /** The on-screen rectangle (CSS px, relative to the canvas) the board should fill. */
   setFrame(rect: Rect, animate = true) {
     const from = { ...this.frameRect };
+    const compact = rect.h > rect.w * 1.15;
+    if (compact !== this.compact) {
+      this.compact = compact;
+      this.paintNumbers();
+      if (this.mode === "iso" && !this.attract && !this.dragging) {
+        // On a phone the board turns to face the player, Start at the bottom, so the numbers read
+        // the right way up and the board's tray sits below the grid instead of eating its width.
+        const a = { az: this.az, el: this.el };
+        const az = compact ? TAU * Math.round(a.az / TAU) : this.restAz(a.az);
+        const el = this.restEl();
+        this.tween(animate && from.w > 1 ? 700 : 0, easeInOut, (t) => {
+          this.az = THREE.MathUtils.lerp(a.az, az, t);
+          this.el = THREE.MathUtils.lerp(a.el, el, t);
+        });
+      }
+    }
     if (!animate || from.w <= 1) {
       this.frameRect = { ...rect };
       this.requestRender();
@@ -1924,16 +2070,23 @@ export class BoardScene {
     // Landscape slots keep one zoom for every angle. Tall phone slots are width-bound, so they
     // fit the current angle instead and let the board fill the screen as it turns. The top view
     // always fits the current angle: it rests square-on, so the board can fill the frame.
-    const now = f.h > f.w * 1.15 || this.topness > 0 ? this.extentsAt(this.az, this.el) : all;
-    let hx = f.h > f.w * 1.15 ? now.hx : all.hx;
-    let hy = all.hy;
+    const tall = f.h > f.w * 1.15;
+    const now = this.extentsAt(this.az, this.el);
+    let hx = tall ? now.hx : all.hx;
+    let hy = tall ? now.hy : all.hy;
     if (this.topness > 0) {
       hx = THREE.MathUtils.lerp(hx, now.hx, this.topness);
       hy = THREE.MathUtils.lerp(hy, now.hy, this.topness);
     }
-    const ppu = Math.min(f.w / (2 * hx), f.h / (2 * hy)) * 0.97 * this.zoom;
-    const cx = f.x + f.w / 2 + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp : 0);
-    const cy = f.y + f.h / 2 + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp * 0.7 : 0);
+    // On a phone every pixel of width counts, so the board runs almost edge to edge.
+    this.ppuBase = Math.min(f.w / (2 * hx), f.h / (2 * hy)) * (tall ? 0.99 : 0.97);
+    const ppu = this.ppuBase * this.zoom;
+    // Looking around while zoomed in stops before the board's edge leaves the middle of the frame.
+    const bx = Math.max(0, now.hx * ppu - f.w / 2);
+    const by = Math.max(0, now.hy * ppu - f.h / 2);
+    this.pan.set(THREE.MathUtils.clamp(this.pan.x, -bx, bx), THREE.MathUtils.clamp(this.pan.y, -by, by));
+    const cx = f.x + f.w / 2 + this.pan.x + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp : 0);
+    const cy = f.y + f.h / 2 + this.pan.y + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp * 0.7 : 0);
     const c = this.camera;
     c.left = -cx / ppu;
     c.right = (W - cx) / ppu;
@@ -1945,33 +2098,97 @@ export class BoardScene {
 
   private bindInput() {
     const el = this.renderer.domElement;
+    const pts = new Map<number, { x: number; y: number }>();
     let last = { x: 0, y: 0, t: 0 };
-    el.addEventListener("pointerdown", (e) => {
-      this.dragging = true;
+    let pinch: { d: number; zoom: number; x: number; y: number } | null = null;
+    let travel = 0;
+    let tap = { t: 0, x: 0, y: 0 };
+    const spread = () => {
+      const [a, b] = [...pts.values()];
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+    };
+    // Any touch or scroll hands the camera back to the player, even mid-move.
+    const takeOver = () => {
+      this.follow = null;
+      this.settle = null;
       this.vaz = 0;
-      last = { x: e.clientX, y: e.clientY, t: performance.now() };
+    };
+    el.addEventListener("pointerdown", (e) => {
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       el.setPointerCapture(e.pointerId);
-      el.classList.add("is-dragging");
+      takeOver();
+      if (pts.size === 2) {
+        const s = spread();
+        pinch = { d: s.d, zoom: this.zoom, x: s.x, y: s.y };
+        travel = Infinity; // a pinch is never a tap
+      } else if (pts.size === 1) {
+        this.dragging = true;
+        travel = 0;
+        last = { x: e.clientX, y: e.clientY, t: performance.now() };
+        el.classList.add("is-dragging");
+      }
       this.requestRender();
     });
     el.addEventListener("pointermove", (e) => {
+      const p = pts.get(e.pointerId);
+      if (!p) return;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      if (pinch && pts.size >= 2) {
+        // Two fingers: pinch to zoom around the point between them, move them to look around.
+        const s = spread();
+        const r = el.getBoundingClientRect();
+        this.zoomAt(pinch.zoom * (s.d / pinch.d), s.x - r.left, s.y - r.top);
+        this.pan.x += s.x - pinch.x;
+        this.pan.y += s.y - pinch.y;
+        pinch.x = s.x;
+        pinch.y = s.y;
+        this.requestRender();
+        return;
+      }
       if (!this.dragging) return;
       const now = performance.now();
       const dx = e.clientX - last.x;
       const dy = e.clientY - last.y;
-      const daz = -dx * 0.0065;
-      this.az += daz;
-      this.vaz = (daz / Math.max(1, now - last.t)) * 1000 * 0.9;
-      if (this.mode === "iso") this.el = THREE.MathUtils.clamp(this.el + dy * 0.004, 0.3, 1.25);
+      travel += Math.abs(dx) + Math.abs(dy);
+      if (e.pointerType !== "mouse" && this.zoom > 1.05) {
+        // Zoomed in on a touch screen, one finger looks around instead of turning the table.
+        this.pan.x += dx;
+        this.pan.y += dy;
+      } else {
+        const daz = -dx * 0.0065;
+        this.az += daz;
+        this.vaz = (daz / Math.max(1, now - last.t)) * 1000 * 0.9;
+        if (this.mode === "iso") this.el = THREE.MathUtils.clamp(this.el + dy * 0.004, 0.3, 1.25);
+      }
       last = { x: e.clientX, y: e.clientY, t: now };
       this.requestRender();
     });
-    const end = () => {
-      if (!this.dragging) return;
-      this.dragging = false;
-      if (performance.now() - last.t > 80) this.vaz = 0;
-      if (this.mode === "top") this.snapQuarter(this.vaz * 0.25);
-      el.classList.remove("is-dragging");
+    const end = (e: PointerEvent) => {
+      if (!pts.delete(e.pointerId)) return;
+      if (pts.size === 1) {
+        // One finger left after a pinch: carry on from where it is, without a jump.
+        pinch = null;
+        const [p] = [...pts.values()];
+        last = { x: p.x, y: p.y, t: performance.now() };
+        return;
+      }
+      if (pts.size > 1) return;
+      pinch = null;
+      if (this.dragging) {
+        this.dragging = false;
+        if (performance.now() - last.t > 80) this.vaz = 0;
+        if (this.mode === "top") this.snapQuarter(this.vaz * 0.25);
+        el.classList.remove("is-dragging");
+      }
+      // A double-tap on a touch screen resets the view, like a double-click does with a mouse.
+      if (e.pointerType !== "mouse" && travel < 12) {
+        const now = performance.now();
+        if (now - tap.t < 320 && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 30) {
+          this.resetView();
+          tap.t = 0;
+        } else tap = { t: now, x: e.clientX, y: e.clientY };
+      }
       this.requestRender();
     };
     el.addEventListener("pointerup", end);
@@ -1980,12 +2197,33 @@ export class BoardScene {
       "wheel",
       (e) => {
         e.preventDefault();
-        this.zoom = THREE.MathUtils.clamp(this.zoom * Math.exp(-e.deltaY * 0.0012), 0.8, 2.2);
+        takeOver();
+        const r = el.getBoundingClientRect();
+        this.zoomAt(this.zoom * Math.exp(-e.deltaY * 0.0012), e.clientX - r.left, e.clientY - r.top);
         this.requestRender();
       },
       { passive: false },
     );
     el.addEventListener("dblclick", () => this.resetView());
+  }
+
+  /** Zoom to z, keeping the board point under (sx, sy) (CSS px in the canvas) where it is. */
+  private zoomAt(z: number, sx: number, sy: number) {
+    const z1 = THREE.MathUtils.clamp(z, 0.8, MAX_ZOOM);
+    const f = this.frameRect;
+    const fx = sx - (f.x + f.w / 2);
+    const fy = sy - (f.y + f.h / 2);
+    const k = z1 / this.zoom;
+    this.pan.set(fx - (fx - this.pan.x) * k, fy - (fy - this.pan.y) * k);
+    this.zoom = z1;
+  }
+
+  /** On a phone the camera leans in on the pawn that's moving (see frame). */
+  private startFollow(tok: THREE.Object3D) {
+    if (!this.compact || this.reduced || this.dragging) return;
+    if (!this.settle) this.settle = { zoom: this.zoom, pan: this.pan.clone() };
+    this.follow = tok;
+    this.requestRender();
   }
 
   // ================================================================ loop
@@ -2055,7 +2293,30 @@ export class BoardScene {
     }
     if (this.stepConfetti(dt)) alive = true;
 
+    if (this.settle && !this.dragging) {
+      // Ease towards the moving pawn (kept mid-frame, as far as the board's edges allow), then,
+      // once the move is over, back to the view the player had.
+      const k = 1 - Math.exp(-dt * 4.5);
+      if (this.follow) {
+        this.zoom += (Math.max(this.settle.zoom, FOLLOW_ZOOM) - this.zoom) * k;
+        const v = TMP_V.copy(this.follow.position).setY(this.follow.position.y + 0.35).applyMatrix4(this.camera.matrixWorldInverse);
+        const ppu = this.ppuBase * this.zoom;
+        this.pan.x += (-v.x * ppu - this.pan.x) * k;
+        this.pan.y += (v.y * ppu - this.pan.y) * k;
+      } else {
+        this.zoom += (this.settle.zoom - this.zoom) * k;
+        this.pan.lerp(this.settle.pan, k);
+        if (Math.abs(this.zoom - this.settle.zoom) < 0.003 && this.pan.distanceTo(this.settle.pan) < 0.5) {
+          this.zoom = this.settle.zoom;
+          this.pan.copy(this.settle.pan);
+          this.settle = null;
+        }
+      }
+      alive = true;
+    }
+
     const tok = this.tokens[this.activeIndex];
+    this.marker.scale.setScalar(this.compact ? 1.4 : 1);
     if (this.marker.visible && tok) {
       const rig = tok.userData.rig as THREE.Group;
       const t = now / 1000;
@@ -2076,6 +2337,7 @@ export class BoardScene {
     this.tweens = [];
     disposeTree(this.scene);
     this.ink.dispose();
+    this.env.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
@@ -2089,7 +2351,7 @@ function makeToken(color: string, mark: Mark): THREE.Group {
   tok.add(rig);
   tok.userData.rig = rig;
 
-  const mat = toon(color);
+  const mat = gloss(color, undefined, { roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08 });
   const profile = [
     [0, 0], [0.27, 0], [0.295, 0.03], [0.285, 0.075], [0.21, 0.11], [0.16, 0.17],
     [0.125, 0.3], [0.17, 0.36], [0.17, 0.4], [0.09, 0.43], [0, 0.43],
