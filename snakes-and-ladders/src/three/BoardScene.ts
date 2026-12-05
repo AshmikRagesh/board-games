@@ -43,6 +43,13 @@ const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
 
 const ISO_EL = THREE.MathUtils.degToRad(33);
 const TOP_EL = THREE.MathUtils.degToRad(89.4);
+const TAU = Math.PI * 2;
+const QUARTER = Math.PI / 2;
+/** How far the plain checker squares fade toward the light squares in the top view. */
+const TOP_CALM = 0.55;
+/** The nearest corner-on angle (the 3D view's resting angle), ties going to the Start side. */
+const TMP_COLOR = new THREE.Color();
+const cornerOn = (az: number) => Math.round((az + QUARTER / 2) / QUARTER - 1e-6) * QUARTER - QUARTER / 2;
 const LAYER_FX = 1; // drawn, but not outlined
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -836,6 +843,9 @@ export class BoardScene {
   private dragging = false;
   private attract = false;
   mode: ViewMode = "iso";
+  /** 0 in the 3D view, 1 in the top view: eases the board, the fit and the shadows between the two. */
+  private topness = 0;
+  private sun!: THREE.DirectionalLight;
   private frameRect: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private extentCache = new Map<number, { hx: number; hy: number }>();
 
@@ -884,7 +894,7 @@ export class BoardScene {
 
   private buildLights() {
     this.scene.add(new THREE.HemisphereLight("#ffffff", "#E6D9C2", 1.35));
-    const sun = new THREE.DirectionalLight("#FFF4E2", 2.1);
+    const sun = (this.sun = new THREE.DirectionalLight("#FFF4E2", 2.1));
     sun.position.set(-5, 13, 7);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
@@ -1005,12 +1015,15 @@ export class BoardScene {
           g.fillText("100", x + cell / 2, y + cell - 86);
           continue;
         }
-        g.fillStyle = "rgba(27,23,18,0.8)";
-        g.font = '400 60px "Bungee", sans-serif';
+        // From straight above the numbers are what you read the board by, so they get bigger and
+        // darker there, and the printed motifs (pure decoration) step aside.
+        const top = this.mode === "top";
+        g.fillStyle = top ? "rgba(27,23,18,0.92)" : "rgba(27,23,18,0.8)";
+        g.font = `400 ${top ? 68 : 60}px "Bungee", sans-serif`;
         g.textAlign = "left";
         g.fillText(String(sq), x + 18, y + 14);
         // a little printed motif on some squares, so each theme feels like its own set
-        if ((sq * 7) % 5 === 0 && !this.board?.ladders.some(([f]) => f === sq) && !this.board?.snakes.some(([f]) => f === sq)) {
+        if (!top && (sq * 7) % 5 === 0 && !this.board?.ladders.some(([f]) => f === sq) && !this.board?.snakes.some(([f]) => f === sq)) {
           drawMotif(g, this.theme.motif, x + cell * 0.68, y + cell * 0.7, cell * 0.17);
         }
       }
@@ -1112,10 +1125,27 @@ export class BoardScene {
     const th = this.theme;
     for (let sq = 1; sq <= 100; sq++) {
       const { row, col } = squareToCell(sq);
-      const c = new THREE.Color(sq === 100 ? th.gold : (row + col) % 2 === 0 ? th.light : th.bands[Math.floor(row / 2)]);
-      this.tileBase[sq - 1] = c;
-      this.tiles.setColorAt(sq - 1, c);
+      this.tileBase[sq - 1] = new THREE.Color(sq === 100 ? th.gold : (row + col) % 2 === 0 ? th.light : th.bands[Math.floor(row / 2)]);
     }
+    this.refreshTiles();
+  }
+
+  /**
+   * The colour a square shows. In the top view the plain checker fades toward the light squares,
+   * so the snakes and ladders are the boldest things on the board; snake-head squares and 100
+   * keep their colour.
+   */
+  private shownTile(sq: number, out: THREE.Color) {
+    out.copy(this.tileBase[sq - 1]);
+    if (this.topness > 0 && sq !== 100 && !this.board?.snakes.some(([h]) => h === sq)) {
+      out.lerp(TMP_COLOR.set(this.theme.light), TOP_CALM * this.topness);
+    }
+    return out;
+  }
+
+  private refreshTiles() {
+    const c = new THREE.Color();
+    for (let sq = 1; sq <= 100; sq++) this.tiles.setColorAt(sq - 1, this.shownTile(sq, c));
     if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
   }
 
@@ -1147,15 +1177,13 @@ export class BoardScene {
     this.paintTiles();
     board.snakes.forEach(([h], i) => {
       const color = this.theme.snakes[i % this.theme.snakes.length].base;
-      const c = this.tileBase[h - 1].clone().lerp(new THREE.Color(color), 0.22);
-      this.tileBase[h - 1] = c;
-      this.tiles.setColorAt(h - 1, c);
+      this.tileBase[h - 1].lerp(new THREE.Color(color), 0.22);
       const frame = new THREE.Mesh(TILE_FRAME.clone(), toon(color)); // props are disposed on rebuild
       frame.position.copy(sqPos(h)).setY(0.002);
       frame.receiveShadow = true;
       this.props.add(frame);
     });
-    if (this.tiles.instanceColor) this.tiles.instanceColor.needsUpdate = true;
+    this.refreshTiles();
     this.requestRender();
   }
 
@@ -1677,7 +1705,7 @@ export class BoardScene {
 
   private flashTile(sq: number, color: string) {
     if (sq < 1 || sq > 100) return;
-    const base = this.tileBase[sq - 1];
+    const base = this.shownTile(sq, new THREE.Color());
     const hit = new THREE.Color(color);
     const c = new THREE.Color();
     this.tween(520, linear, (t) => {
@@ -1753,11 +1781,37 @@ export class BoardScene {
   }
 
   setView(mode: ViewMode) {
+    const changed = mode !== this.mode;
     this.mode = mode;
-    const from = this.el;
-    const to = mode === "top" ? TOP_EL : ISO_EL;
+    this.vaz = 0;
+    if (changed) this.paintNumbers();
+    const a = { el: this.el, az: this.az, top: this.topness };
+    const el = mode === "top" ? TOP_EL : ISO_EL;
+    const top = mode === "top" ? 1 : 0;
+    // The top view squares the board up with Start at the bottom, so every number reads the right
+    // way up and the board fills the space. Back in 3D it returns to the corner-on angle.
+    const az = !changed ? a.az : mode === "top" ? TAU * Math.round(a.az / TAU) : cornerOn(a.az);
     this.tween(650, easeInOut, (t) => {
-      this.el = THREE.MathUtils.lerp(from, to, t);
+      this.el = THREE.MathUtils.lerp(a.el, el, t);
+      this.az = THREE.MathUtils.lerp(a.az, az, t);
+      this.setTopness(THREE.MathUtils.lerp(a.top, top, t));
+    });
+  }
+
+  private setTopness(v: number) {
+    this.topness = v;
+    // From above, the sun's shadows read as dark smudges beside every piece, so they soften.
+    this.sun.shadow.intensity = 1 - 0.6 * v;
+    this.refreshTiles();
+  }
+
+  /** In the top view the board always comes to rest square-on, never as a diamond. */
+  private snapQuarter(fling = 0) {
+    const from = this.az;
+    const to = Math.round((from + fling) / QUARTER) * QUARTER;
+    this.vaz = 0;
+    this.tween(360, easeOut, (t) => {
+      this.az = THREE.MathUtils.lerp(from, to, t);
     });
   }
 
@@ -1775,9 +1829,14 @@ export class BoardScene {
   resetView(front = false) {
     const a = { az: this.az, el: this.el, z: this.zoom };
     const q = Math.PI / 4;
-    const target = front
-      ? -q + Math.PI * 2 * Math.round((this.az + q) / (Math.PI * 2))
-      : Math.round(this.az / (Math.PI / 2)) * (Math.PI / 2) - q;
+    const target =
+      this.mode === "top"
+        ? front
+          ? TAU * Math.round(this.az / TAU)
+          : QUARTER * Math.round(this.az / QUARTER)
+        : front
+          ? -q + TAU * Math.round((this.az + q) / TAU)
+          : Math.round(this.az / QUARTER) * QUARTER - q;
     this.vaz = 0;
     this.tween(600, easeInOut, (t) => {
       this.az = THREE.MathUtils.lerp(a.az, target, t);
@@ -1805,12 +1864,18 @@ export class BoardScene {
   }
 
   private fitCam = new THREE.OrthographicCamera();
-  private widthAt(az: number, el: number) {
+  /** Half-extents of the table in view space at one angle. */
+  private extentsAt(az: number, el: number) {
     this.placeAt(this.fitCam, az, el);
     const p = new THREE.Vector3();
     let hx = 0;
-    for (const pt of FIT_POINTS) hx = Math.max(hx, Math.abs(p.copy(pt).applyMatrix4(this.fitCam.matrixWorldInverse).x));
-    return hx;
+    let hy = 0;
+    for (const pt of FIT_POINTS) {
+      p.copy(pt).applyMatrix4(this.fitCam.matrixWorldInverse);
+      hx = Math.max(hx, Math.abs(p.x));
+      hy = Math.max(hy, Math.abs(p.y));
+    }
+    return { hx, hy };
   }
 
   /** Largest half-extents of the table in view space across every rotation, for a stable zoom. */
@@ -1851,10 +1916,17 @@ export class BoardScene {
     const W = this.host.clientWidth || 1;
     const H = this.host.clientHeight || 1;
     const f = this.frameRect.w > 1 ? this.frameRect : { x: 0, y: 0, w: W, h: H };
-    const { hx: hxAll, hy } = this.extents(this.el);
+    const all = this.extents(this.el);
     // Landscape slots keep one zoom for every angle. Tall phone slots are width-bound, so they
-    // fit the current angle instead and let the board fill the screen as it turns.
-    const hx = f.h > f.w * 1.15 ? this.widthAt(this.az, this.el) : hxAll;
+    // fit the current angle instead and let the board fill the screen as it turns. The top view
+    // always fits the current angle: it rests square-on, so the board can fill the frame.
+    const now = f.h > f.w * 1.15 || this.topness > 0 ? this.extentsAt(this.az, this.el) : all;
+    let hx = f.h > f.w * 1.15 ? now.hx : all.hx;
+    let hy = all.hy;
+    if (this.topness > 0) {
+      hx = THREE.MathUtils.lerp(hx, now.hx, this.topness);
+      hy = THREE.MathUtils.lerp(hy, now.hy, this.topness);
+    }
     const ppu = Math.min(f.w / (2 * hx), f.h / (2 * hy)) * 0.97 * this.zoom;
     const cx = f.x + f.w / 2 + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp : 0);
     const cy = f.y + f.h / 2 + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp * 0.7 : 0);
@@ -1894,6 +1966,7 @@ export class BoardScene {
       if (!this.dragging) return;
       this.dragging = false;
       if (performance.now() - last.t > 80) this.vaz = 0;
+      if (this.mode === "top") this.snapQuarter(this.vaz * 0.25);
       el.classList.remove("is-dragging");
       this.requestRender();
     };

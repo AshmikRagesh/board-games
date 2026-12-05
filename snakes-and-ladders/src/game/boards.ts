@@ -34,7 +34,7 @@ export const BOARDS: BoardLayout[] = [
   {
     id: "pit",
     name: "Snake pit",
-    blurb: "Three ladders, fourteen snakes. Pure chaos.",
+    blurb: "Snakes on nearly every row. Pure chaos.",
     ladders: [[4, 24], [33, 52], [62, 81]],
     snakes: [[16, 6], [27, 9], [38, 19], [42, 21], [49, 30], [56, 36], [64, 44], [71, 51], [80, 60], [85, 66], [87, 47], [92, 73], [97, 77], [98, 78]],
   },

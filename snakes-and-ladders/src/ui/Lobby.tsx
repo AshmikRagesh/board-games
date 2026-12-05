@@ -6,12 +6,13 @@ import { squareToCell, type FinishRule, type HouseRules } from "../game/rules.ts
 import { boardOf, CPU_NAMES, toPlayers, type Setup } from "../game/setup.ts";
 import { getTheme, THEMES, type Theme } from "../game/themes.ts";
 import type { BoardScene } from "../three/BoardScene.ts";
-import { DieFace, Icon, Pawn, PawnButton } from "./icons.tsx";
+import { DieFace, Icon, PawnButton } from "./icons.tsx";
 import { useBoardSlot } from "./useBoardSlot.ts";
 
 export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial: Setup; onStart: (s: Setup) => void }) {
   const [setup, setSetup] = useState<Setup>(initial);
   const [picker, setPicker] = useState<number | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
   const slot = useRef<HTMLDivElement>(null);
   useBoardSlot(scene, slot);
 
@@ -72,15 +73,10 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           <span className="logo-amp">&amp;</span>
           <span className="logo-b">Ladders</span>
         </header>
-        <p className="tagline">Race to 100. Ladders up, snakes down. 2 to 6 players, friends or bots.</p>
+        <p className="tagline">Race to 100. Climb the ladders, dodge the snakes.</p>
 
-        <div className="box">
-          <div className="box-head">
-            <h2>
-              <Step n={1} /> Players
-            </h2>
-            <span className="count">{seats.length}/6</span>
-          </div>
+        <section className="part" aria-labelledby="h-players">
+          <h2 id="h-players">Who's playing?</h2>
           <ul className="seats">
             {seats.map((seat, i) => {
               const tok = TOKENS.find((t) => t.id === seat.tokenId) ?? TOKENS[i];
@@ -127,30 +123,15 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                     aria-label={`Player ${i + 1} name`}
                     onChange={(e) => update(i, { name: e.target.value })}
                   />
-                  <div className="kind" role="group" aria-label="Controlled by">
-                    <button
-                      type="button"
-                      aria-pressed={seat.kind === "human"}
-                      title="Human"
-                      onClick={() => {
-                        sfx.toggle();
-                        update(i, { kind: "human" });
-                      }}
-                    >
-                      <Icon.person />
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={seat.kind === "cpu"}
-                      title="Bot"
-                      onClick={() => {
-                        sfx.toggle();
-                        update(i, { kind: "cpu" });
-                      }}
-                    >
-                      <Icon.bot />
-                    </button>
-                  </div>
+                  <Check
+                    className="bot-check"
+                    checked={seat.kind === "cpu"}
+                    label="Bot"
+                    onChange={(on) => {
+                      sfx.toggle();
+                      update(i, { kind: on ? "cpu" : "human" });
+                    }}
+                  />
                   <button
                     type="button"
                     className="seat-x"
@@ -169,127 +150,109 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           </ul>
           {seats.length < 6 && (
             <div className="add-row">
-              <button type="button" className="add-seat" onClick={() => addSeat("human")}>
-                <Icon.personAdd /> Add friend
+              <button type="button" className="text-btn" onClick={() => addSeat("human")}>
+                <Icon.plus /> Add a friend
               </button>
-              <button type="button" className="add-seat" onClick={() => addSeat("cpu")}>
-                <Icon.botAdd /> Add bot
+              <button type="button" className="text-btn" onClick={() => addSeat("cpu")}>
+                <Icon.plus /> Add a bot
               </button>
             </div>
           )}
-          <p className="note">
-            {friends > 1
-              ? `${friends} people on one device. Pass it along when your turn ends.`
-              : "Playing with friends? Add them and take turns on this device."}
-          </p>
-        </div>
+          {(friends > 1 || seats.length >= 6) && (
+            <p className="note">
+              {friends > 1 && `${friends} of you share this screen, so pass it on when your turn ends. `}
+              {seats.length >= 6 && "Six players fill the board."}
+            </p>
+          )}
+        </section>
 
-        <div className="box">
-          <div className="box-head">
-            <h2>
-              <Step n={2} /> Board
-            </h2>
-            <span className="count">{getTheme(setup.themeId).name}</span>
-          </div>
-          <div className="boards">
+        <section className="part" aria-labelledby="h-board">
+          <h2 id="h-board">Pick a board</h2>
+          <div className="boards" role="radiogroup" aria-labelledby="h-board">
             {THEMES.map((t) => (
               <button
                 key={t.id}
                 type="button"
+                role="radio"
                 className="board-pick"
-                aria-pressed={setup.themeId === t.id}
+                aria-checked={setup.themeId === t.id}
                 aria-label={`${t.name}: ${t.blurb}`}
+                title={t.blurb}
+                style={{ ["--frame" as string]: t.frame }}
                 onClick={() => {
                   sfx.toggle();
                   setSetup((s) => ({ ...s, themeId: t.id }));
                 }}
-                style={{ ["--frame" as string]: t.frame }}
               >
                 <MiniMap board={level} theme={t} />
-                <strong>{t.name}</strong>
+                <span>{t.name}</span>
               </button>
             ))}
           </div>
-          <p className="note">{getTheme(setup.themeId).blurb}</p>
-        </div>
+        </section>
 
-        <div className="box">
-          <div className="box-head">
-            <h2>
-              <Step n={3} /> Level
-            </h2>
-            <span className="count">
-              <Icon.snake /> {level.snakes.length}
-            </span>
-          </div>
-          <div className="levels" role="radiogroup" aria-label="How many snakes">
-            {BOARDS.map((b, i) => (
+        <section className="part" aria-labelledby="h-level">
+          <h2 id="h-level">How many snakes?</h2>
+          <div className="seg" role="radiogroup" aria-labelledby="h-level">
+            {BOARDS.map((b) => (
               <button
                 key={b.id}
                 type="button"
                 role="radio"
                 aria-checked={setup.boardId === b.id}
-                className="level"
                 onClick={() => {
                   sfx.toggle();
                   setSetup((s) => ({ ...s, boardId: b.id }));
                 }}
               >
-                <span className="level-top">
-                  <strong>{b.name}</strong>
-                  <span className="level-heat" aria-hidden>
-                    {[0, 1, 2, 3].map((k) => (
-                      <i key={k} className={k <= i ? "on" : ""} />
-                    ))}
-                  </span>
-                </span>
-                <span className="level-stats">
-                  <span>
-                    <Icon.snake /> {b.snakes.length} snakes
-                  </span>
-                  <span>
-                    <Icon.ladder /> {b.ladders.length} ladders
-                  </span>
-                </span>
+                {b.name}
               </button>
             ))}
           </div>
-          <p className="note">{level.blurb}</p>
-        </div>
+          <p className="note">
+            <b>
+              {level.snakes.length} snakes, {level.ladders.length} ladders.
+            </b>{" "}
+            {level.blurb}
+          </p>
+        </section>
 
-        <div className="box">
-          <div className="box-head">
-            <h2>
-              <Step n={4} /> House rules
-            </h2>
-            <span className="box-tag">Optional</span>
-          </div>
+        <details className="part house" open={rulesOpen} onToggle={(e) => setRulesOpen(e.currentTarget.open)}>
+          <summary>
+            <span className="house-head">
+              <h2>House rules</h2>
+              <span className="text-btn" aria-hidden>
+                {rulesOpen ? "Done" : "Change"}
+              </span>
+            </span>
+            {!rulesOpen && <span className="note">{rulesSummary(setup.rules)}</span>}
+          </summary>
           <div className="rules">
-            <Rule
-              on={setup.rules.needSixToStart}
-              onClick={() => setRule("needSixToStart", !setup.rules.needSixToStart)}
-              title="Roll a 6 to start"
+            <Check
+              className="rule"
+              checked={setup.rules.needSixToStart}
+              onChange={(v) => setRule("needSixToStart", v)}
+              label="Roll a 6 to start"
               desc="Pawns wait at Start until they roll a 6, which puts them on square 1."
             />
-            <Rule
-              on={setup.rules.sixRollsAgain}
-              onClick={() => setRule("sixRollsAgain", !setup.rules.sixRollsAgain)}
-              title="A 6 earns another roll"
+            <Check
+              className="rule"
+              checked={setup.rules.sixRollsAgain}
+              onChange={(v) => setRule("sixRollsAgain", v)}
+              label="A 6 earns another roll"
               desc="Roll a 6, move, then roll again."
             />
-            <Rule
-              on={setup.rules.tripleSixForfeit}
-              onClick={() => setRule("tripleSixForfeit", !setup.rules.tripleSixForfeit)}
-              title="Three 6s in a row ends your turn"
-              desc="Stops one lucky player running away with it."
+            <Check
+              className="rule"
+              checked={setup.rules.tripleSixForfeit}
+              onChange={(v) => setRule("tripleSixForfeit", v)}
+              label="Three 6s in a row ends your turn"
+              desc="So one lucky streak can't win the game on its own."
             />
           </div>
           <div className="finish">
-            <div className="rule-text">
-              <strong>Reaching 100</strong>
-              <span>What happens when your roll goes past the last square.</span>
-            </div>
-            <div className="seg" role="radiogroup" aria-label="Reaching 100">
+            <h3 id="h-finish">When a roll goes past 100</h3>
+            <div className="seg" role="radiogroup" aria-labelledby="h-finish">
               {FINISH.map(([k, label]) => (
                 <button
                   key={k}
@@ -304,22 +267,12 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
             </div>
             <FinishDemo rule={setup.rules.finish} />
           </div>
-        </div>
+        </details>
 
         {/* Pinned to the bottom of the menu: Play never scrolls out of reach. */}
         <div className="lobby-sheet">
-          <div className="sheet-summary">
-            <div className="lineup" aria-hidden>
-              {toPlayers(setup).map((p, i) => (
-                <Pawn key={i} color={p.color} mark={p.mark as never} size={20} />
-              ))}
-            </div>
-            <span>
-              {getTheme(setup.themeId).name} · {level.name} · {seats.length} players
-            </span>
-          </div>
           <button type="button" className="play-btn" onClick={start}>
-            Play <Icon.play />
+            Play
           </button>
         </div>
       </section>
@@ -337,11 +290,49 @@ const FINISH: [FinishRule, string, string][] = [
   ["free", "Any roll", "Anything that reaches 100 wins. You win!"],
 ];
 
-function Step({ n }: { n: number }) {
+const FINISH_SHORT: Record<FinishRule, string> = {
+  bounce: "overshoot 100 and you bounce back",
+  exact: "you need the exact roll to land on 100",
+  free: "any roll that reaches 100 wins",
+};
+
+/** One sentence that says which house rules are on, for the folded-up rules section. */
+function rulesSummary(r: HouseRules) {
+  const on = [
+    r.needSixToStart && "roll a 6 to start",
+    r.sixRollsAgain && "6s roll again",
+    r.tripleSixForfeit && "three 6s end your turn",
+  ].filter(Boolean) as string[];
+  const lead = on.length ? `${on.join(", ")}; ` : "";
+  const text = `${lead}${FINISH_SHORT[r.finish]}.`;
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+/** A real checkbox with a drawn box, used for the Bot column and the house rules. */
+function Check({
+  checked,
+  onChange,
+  label,
+  desc,
+  className,
+}: {
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  label: string;
+  desc?: string;
+  className?: string;
+}) {
   return (
-    <span className="step" aria-hidden>
-      {n}
-    </span>
+    <label className={`check ${className ?? ""}`}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className="check-box" aria-hidden>
+        <Icon.check />
+      </span>
+      <span className="check-text">
+        <span className="check-label">{label}</span>
+        {desc && <span className="check-desc">{desc}</span>}
+      </span>
+    </label>
   );
 }
 
@@ -356,7 +347,7 @@ function FinishDemo({ rule }: { rule: FinishRule }) {
   return (
     <figure className={`demo demo-${rule}`}>
       <figcaption>
-        <DieFace value={5} size={18} /> Example: you are on 97 and roll a 5.
+        <DieFace value={5} size={18} /> Say you're on 97 and roll a 5.
       </figcaption>
       <svg viewBox="0 0 600 112" aria-hidden>
         <defs>
@@ -394,20 +385,6 @@ function FinishDemo({ rule }: { rule: FinishRule }) {
       </svg>
       <p>{FINISH.find(([k]) => k === rule)![2]}</p>
     </figure>
-  );
-}
-
-function Rule({ on, title, desc, onClick }: { on: boolean; title: string; desc: string; onClick: () => void }) {
-  return (
-    <button type="button" className="rule" role="switch" aria-checked={on} onClick={onClick}>
-      <span className="rule-text">
-        <strong>{title}</strong>
-        <span>{desc}</span>
-      </span>
-      <span className="switch" aria-hidden>
-        <i />
-      </span>
-    </button>
   );
 }
 

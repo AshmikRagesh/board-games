@@ -3,6 +3,7 @@ import {
   Bot,
   BotPlus,
   Box,
+  Check,
   Grid3x3,
   LogOut,
   Megaphone,
@@ -38,6 +39,7 @@ const line = {
 
 export const Icon = {
   cube: lucide(Box),
+  check: lucide(Check, { strokeWidth: 3.25 }),
   top: lucide(Grid3x3),
   rotL: lucide(RotateCcw),
   rotR: lucide(RotateCw),

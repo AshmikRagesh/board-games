@@ -6,6 +6,12 @@
       "runtimeExecutable": "sh",
       "runtimeArgs": ["-c", "cd snakes-and-ladders && deno run -A npm:vite --port 5199 --strictPort"],
       "port": 5199
+    },
+    {
+      "name": "board-games",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "cd \"$HOME/Downloads/personal/board-games/snakes-and-ladders\" && deno run -A npm:vite --port 5199 --strictPort"],
+      "port": 5199
     }
   ]
 }
