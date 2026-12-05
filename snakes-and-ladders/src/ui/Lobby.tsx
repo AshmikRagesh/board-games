@@ -115,23 +115,36 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                       </div>
                     )}
                   </div>
-                  <input
-                    className="seat-name"
-                    value={seat.name}
-                    maxLength={12}
-                    spellCheck={false}
-                    aria-label={`Player ${i + 1} name`}
-                    onChange={(e) => update(i, { name: e.target.value })}
-                  />
-                  <Check
-                    className="bot-check"
-                    checked={seat.kind === "cpu"}
-                    label="Bot"
-                    onChange={(on) => {
-                      sfx.toggle();
-                      update(i, { kind: on ? "cpu" : "human" });
-                    }}
-                  />
+                  <div className="seat-who">
+                    <input
+                      className="seat-name"
+                      value={seat.name}
+                      maxLength={12}
+                      spellCheck={false}
+                      aria-label={`Player ${i + 1} name`}
+                      onChange={(e) => update(i, { name: e.target.value })}
+                    />
+                    <span className="seat-sub">{tok.label} pawn</span>
+                  </div>
+                  <div className="kind" role="radiogroup" aria-label={`Who plays ${seat.name || `player ${i + 1}`}`}>
+                    {(["human", "cpu"] as const).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        role="radio"
+                        aria-checked={seat.kind === k}
+                        title={k === "human" ? "A person plays this seat" : "The computer plays this seat"}
+                        onClick={() => {
+                          if (seat.kind === k) return;
+                          sfx.toggle();
+                          update(i, { kind: k });
+                        }}
+                      >
+                        {k === "human" ? <Icon.person /> : <Icon.bot />}
+                        <span>{k === "human" ? "Human" : "Bot"}</span>
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     className="seat-x"
@@ -147,17 +160,26 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                 </li>
               );
             })}
+            {seats.length < 6 && (
+              <li className="seat seat-open">
+                <span className="open-chip" aria-hidden>
+                  <Icon.plus />
+                </span>
+                <div className="seat-who">
+                  <span className="open-title">Open seat</span>
+                  <span className="seat-sub">{6 - seats.length} more can join</span>
+                </div>
+                <div className="open-actions">
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => addSeat("human")}>
+                    <Icon.personAdd /> Friend
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => addSeat("cpu")}>
+                    <Icon.botAdd /> Bot
+                  </button>
+                </div>
+              </li>
+            )}
           </ul>
-          {seats.length < 6 && (
-            <div className="add-row">
-              <button type="button" className="btn btn-secondary" onClick={() => addSeat("human")}>
-                <Icon.personAdd /> Add a friend
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={() => addSeat("cpu")}>
-                <Icon.botAdd /> Add a bot
-              </button>
-            </div>
-          )}
           {(friends > 1 || seats.length >= 6) && (
             <p className="note">
               {friends > 1 && `${friends} of you share this screen, so pass it on when your turn ends. `}
@@ -271,8 +293,8 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
 
         {/* Pinned to the bottom of the menu: Play never scrolls out of reach. */}
         <div className="lobby-sheet">
-          <button type="button" className="btn btn-primary btn-lg" onClick={start}>
-            Play
+          <button type="button" className="btn btn-play btn-lg" onClick={start}>
+            <Icon.play /> Play
           </button>
         </div>
       </section>

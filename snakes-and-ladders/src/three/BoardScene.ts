@@ -699,12 +699,12 @@ class InkPass {
             vec3 n = N(vec2(0.0));
             float ne = (1.0 - dot(n, N(vec2(1.0,0.0)))) + (1.0 - dot(n, N(vec2(-1.0,0.0))))
                      + (1.0 - dot(n, N(vec2(0.0,1.0)))) + (1.0 - dot(n, N(vec2(0.0,-1.0))));
-            float nEdge = smoothstep(0.7, 1.5, ne);
-            // Lines take a deep shade of whatever they edge rather than flat black, and creases
-            // (tile bevels, rungs, folds) draw fainter than silhouettes: still a drawn toy, but
-            // the board doesn't turn into a mesh of black lines when it's small.
-            vec3 line = mix(col.rgb * 0.16, ink, 0.3);
-            float e = max(de * 0.85, nEdge * 0.45);
+            float nEdge = smoothstep(0.6, 1.3, ne);
+            // Silhouettes get a full, near-ink line (that's what makes it read as a drawing);
+            // the ink is warmed by the colour it edges, and creases (tile bevels, rungs, folds)
+            // draw a little lighter so small boards don't turn into a mesh of black.
+            vec3 line = mix(col.rgb * 0.1, ink, 0.65);
+            float e = max(de, nEdge * 0.7);
             gl_FragColor = vec4(mix(col.rgb, line, e), 1.0);
             #include <colorspace_fragment>
           }`,
@@ -720,7 +720,7 @@ class InkPass {
     const H = Math.max(1, Math.floor(h * dpr));
     this.color.setSize(W, H);
     this.normal.setSize(W, H);
-    const thick = Math.max(1, dpr * 0.75);
+    const thick = Math.max(1, dpr * 0.85);
     this.quad.material.uniforms.texel.value.set(thick / W, thick / H);
   }
 

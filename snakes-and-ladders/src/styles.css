@@ -28,6 +28,7 @@
   --r-sm: 8px;
   --r-md: 11px;
   --r-lg: 16px;
+  --soft: 0 1px 2px rgba(27, 23, 18, 0.06), 0 2px 8px -4px rgba(27, 23, 18, 0.12);
   --float: 0 24px 60px -24px rgba(27, 23, 18, 0.45), 0 2px 8px rgba(27, 23, 18, 0.08);
   --display: "Bungee", "Arial Black", sans-serif;
   --text: "Rubik", system-ui, sans-serif;
@@ -145,6 +146,7 @@ button:disabled {
   border: 1px solid var(--hair);
   border-radius: var(--r-lg);
   padding: 16px;
+  box-shadow: var(--soft);
 }
 .box-head {
   display: flex;
@@ -204,7 +206,7 @@ button:disabled {
   padding: 28px var(--pad) 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: #fbf6ec;
   border-right: 1px solid var(--hair-strong);
 }
 .lobby-stage {
@@ -256,8 +258,8 @@ button:disabled {
   border-top: 1px solid var(--hair);
 }
 .sect h2 {
-  margin: 0 0 12px;
-  font: 600 18px/1.2 var(--text);
+  margin: 0 0 14px;
+  font: 700 19px/1.2 var(--text);
   letter-spacing: -0.01em;
 }
 .note {
@@ -275,17 +277,98 @@ button:disabled {
   list-style: none;
   margin: 0;
   padding: 0;
+  display: grid;
+  gap: 8px;
 }
 .seat {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto 32px;
+  grid-template-columns: 44px minmax(0, 1fr) auto 30px;
   align-items: center;
   gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--hair);
+  padding: 8px 6px 8px 8px;
+  background: #fff;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  box-shadow: var(--soft);
 }
-.seat:first-child {
-  padding-top: 0;
+.seat .pawn-btn {
+  width: 44px;
+  height: 44px;
+}
+.seat-who {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.seat-sub {
+  font: 400 12.5px/1.2 var(--text);
+  color: var(--ink-60);
+  padding-left: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kind {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(27, 23, 18, 0.06);
+}
+.kind button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font: 500 13px/1 var(--text);
+  color: var(--ink-60);
+  transition: background 120ms, color 120ms;
+}
+.kind button svg {
+  width: 16px;
+  height: 16px;
+}
+.kind button:hover {
+  color: var(--ink);
+}
+.kind button[aria-checked="true"] {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(27, 23, 18, 0.14), 0 0 0 1px var(--hair);
+}
+.kind button[aria-checked="true"] svg {
+  color: color-mix(in srgb, var(--c) 75%, var(--ink));
+}
+.seat-open {
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  background: transparent;
+  border: 1.5px dashed var(--ink-15);
+  box-shadow: none;
+}
+.open-chip {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(27, 23, 18, 0.05);
+  color: var(--ink-60);
+}
+.open-chip svg {
+  width: 20px;
+  height: 20px;
+}
+.open-title {
+  font: 600 15px/1.2 var(--text);
+}
+.open-actions {
+  display: flex;
+  gap: 6px;
 }
 .seat-color {
   position: relative;
@@ -329,10 +412,10 @@ button:disabled {
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
-  font: 500 16px/1 var(--text);
+  font: 600 16px/1 var(--text);
   color: var(--ink);
-  padding: 10px 8px;
-  margin-left: -8px;
+  padding: 5px 6px;
+  margin-left: -6px;
 }
 .seat-name:hover {
   background: var(--tint);
@@ -631,11 +714,26 @@ button:disabled {
   z-index: 3;
   margin: auto calc(-1 * var(--pad)) 0;
   padding: 14px var(--pad) 22px;
-  background: var(--surface);
+  background: #fbf6ec;
   border-top: 1px solid var(--hair);
 }
 .lobby-sheet .btn {
   width: 100%;
+}
+/* The one brand moment in the UI: Play is the yellow of the logo, edged in ink. */
+.btn-play {
+  background: var(--sun);
+  color: var(--ink);
+  border: 1.5px solid var(--ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+.btn-play:hover {
+  background: #f7c23a;
+}
+.btn-play svg {
+  width: 19px;
+  height: 19px;
 }
 
 /* ---------- game ---------- */
@@ -1016,6 +1114,7 @@ button:disabled {
   border-radius: 20px;
   background: var(--surface);
   border: 1px solid var(--hair);
+  box-shadow: var(--soft);
 }
 .key {
   width: 82px;
@@ -1504,8 +1603,20 @@ button:disabled {
     padding: 10px 4px;
     font-size: 12.5px;
   }
-  .add-row .btn {
-    padding: 0 10px;
+  .kind button {
+    padding: 0 8px;
+  }
+  .kind button span {
+    display: none;
+  }
+  .seat-open {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+  .open-actions {
+    grid-column: 1 / -1;
+  }
+  .open-actions .btn {
+    flex: 1;
   }
   .handoff {
     top: 124px;
