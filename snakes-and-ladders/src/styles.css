@@ -226,7 +226,7 @@ button:disabled {
   line-height: 0.92;
   transform: rotate(-2.5deg);
   transform-origin: left center;
-  margin: 4px 0 0 2px;
+  margin: 4px 0 26px 2px;
   user-select: none;
 }
 .logo span {
@@ -246,11 +246,6 @@ button:disabled {
 .logo-b {
   font-size: 56px;
   color: var(--jade);
-}
-.tagline {
-  margin: 14px 0 22px;
-  font: 400 16px/1.4 var(--text);
-  color: var(--ink-60);
 }
 
 .sect {

@@ -73,7 +73,6 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
           <span className="logo-amp">&amp;</span>
           <span className="logo-b">Ladders</span>
         </header>
-        <p className="tagline">Race to 100. Climb the ladders, dodge the snakes.</p>
 
         <section className="sect" aria-labelledby="h-players">
           <h2 id="h-players">Who's playing?</h2>
