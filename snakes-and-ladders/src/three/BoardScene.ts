@@ -43,6 +43,8 @@ const linear = (t: number) => t;
 const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
 /** Overshoots a little, then settles: things that pop into place. */
 const backOut = (t: number) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
+/** How often the snakes flick their tongues while nothing else is going on. */
+const FLICK_EVERY = 20_000;
 const sineInOut = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * t);
 
 const ISO_EL = THREE.MathUtils.degToRad(33);
@@ -375,15 +377,24 @@ function skinTexture(style: SkinStyle, base: string, band: string) {
 
 const HEAD_BACK = -0.12;
 const HEAD_FRONT = 0.6;
-const HEAD_W = 0.3; // widest half-width the planar head texture covers
+const HEAD_W = 0.37; // widest half-width the planar head texture covers
 const MOUTH = -0.026; // mouth line, relative to the head's centre line
 const HINGE = 0.17; // where the jaw pivots, as a fraction of head length
 const hss = THREE.MathUtils.smoothstep;
 /** Rounds the snout off over the last 40% of the head. */
 const snoutCap = (s: number) => Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, (s - 0.6) / 0.4), 2)));
 const bulge = (s: number, end: number) => Math.sin(Math.PI * Math.min(1, s / end));
-const headW = (s: number) => (0.205 + 0.075 * Math.pow(bulge(s, 0.78), 0.8)) * snoutCap(s);
-const headTop = (s: number) => (0.176 + 0.03 * bulge(s, 0.7)) * (1 - 0.4 * hss(s, 0.42, 1)) * snoutCap(s);
+/**
+ * Seen from above the head is a spade, not a round end to the tube: it flares out of the slim neck
+ * into wide cheeks behind the eyes, then narrows in fairly straight sides to a rounded snout.
+ */
+const headW = (s: number) => {
+  const flare = Math.sin((Math.PI / 2) * Math.min(1, s / 0.3)); // neck out to the cheeks
+  const taper = Math.pow(Math.max(0, (s - 0.3) / 0.7), 1.15); // cheeks in to the snout
+  return (0.19 + 0.16 * flare - 0.17 * taper) * snoutCap(s);
+};
+/** The crown is lower and flatter than the round body, so the head reads as its own shape. */
+const headTop = (s: number) => (0.168 + 0.012 * bulge(s, 0.5)) * (1 - 0.42 * hss(s, 0.35, 1)) * snoutCap(s);
 const headBot = (s: number) => (0.122 + 0.014 * bulge(s, 0.7)) * (1 - 0.3 * hss(s, 0.5, 1)) * snoutCap(s);
 /** The snout dips a little, so the snake eyes the board. */
 const headDip = (s: number) => -0.035 * hss(s, 0.3, 1);
@@ -866,6 +877,8 @@ interface SnakeRig {
   rest: THREE.Vector3;
   path: Path3;
   body: SnakeBody;
+  /** Set while the snake is biting a pawn, so an idle tongue flick leaves it alone. */
+  busy?: boolean;
 }
 
 interface LadderRig {
@@ -951,6 +964,7 @@ export class BoardScene {
   private positions: number[] = [];
   private ladders = new Map<number, LadderRig>();
   private snakes = new Map<number, SnakeRig>();
+  private flickTimer = 0;
   private ground: Footprint[] = [];
   private die!: THREE.Mesh;
   private marker: THREE.Mesh;
@@ -982,6 +996,7 @@ export class BoardScene {
   private vaz = 0;
   private dragging = false;
   private attract = false;
+  private warmTimer = 0;
   mode: ViewMode = "iso";
   /** 0 in the 3D view, 1 in the top view: eases the board, the fit and the shadows between the two. */
   private topness = 0;
@@ -1047,6 +1062,7 @@ export class BoardScene {
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.resize();
+    this.flickTimer = window.setInterval(() => this.flickTongues(), FLICK_EVERY);
   }
 
   // ================================================================ build
@@ -1298,7 +1314,7 @@ export class BoardScene {
     this.mat.flag.map = flagTex(theme.flag);
     this.mat.well.needsUpdate = this.mat.flag.needsUpdate = true;
     this.paintTiles();
-    if (this.board) this.setBoard(this.board);
+    if (this.board) this.buildBoard(this.board);
     else this.paintNumbers();
     this.renderer.shadowMap.needsUpdate = true;
     this.requestRender();
@@ -1334,7 +1350,14 @@ export class BoardScene {
 
   setBoard(board: BoardLayout) {
     this.skipIntro();
+    // The lobby already shows the board a new game starts on; building it again would only cost time.
+    if (board === this.board) return;
+    this.buildBoard(board);
+  }
+
+  private buildBoard(board: BoardLayout) {
     this.board = board;
+    this.warmSoon();
     this.paintNumbers();
     disposeTree(this.props);
     this.ladders.clear();
@@ -1467,7 +1490,7 @@ export class BoardScene {
     const ss = THREE.MathUtils.smoothstep;
     // Body profile: a slimmer neck, full through the middle, then a long taper to a sharp tip.
     const R = 0.22;
-    const radius = (t: number) => R * (0.78 + 0.22 * ss(t, 0, 0.12)) * (1 - 0.3 * ss(t, 0.3, 0.8)) * Math.pow(1 - ss(t, 0.7, 1), 0.85);
+    const radius = (t: number) => R * (0.7 + 0.3 * ss(t, 0, 0.14)) * (1 - 0.3 * ss(t, 0.3, 0.8)) * Math.pow(1 - ss(t, 0.7, 1), 0.85);
     const BELLY = 0.7; // the underside is flat, so the whole body rests on the board
 
     // The curve starts straight, so the head lies along the board, and calms down at the tail.
@@ -1599,6 +1622,18 @@ export class BoardScene {
 
   setPlayers(players: Player[], positions: number[]) {
     this.skipIntro();
+    const same =
+      players.length === this.players.length &&
+      players.every((p, i) => p.color === this.players[i].color && p.mark === this.players[i].mark);
+    if (same) {
+      this.players = players;
+      this.setPositions(positions, false);
+      this.activeIndex = -1;
+      this.marker.visible = false;
+      this.requestRender();
+      return;
+    }
+    this.warmSoon();
     for (const t of this.tokens) {
       this.scene.remove(t);
       disposeTree(t);
@@ -1929,6 +1964,21 @@ export class BoardScene {
     });
   }
 
+  /**
+   * Gets shaders ready while nothing is happening (e.g. in the lobby), so pressing Play doesn't
+   * have to wait for them.
+   */
+  private warmSoon() {
+    if (this.warmTimer) return;
+    const idle = window.requestIdleCallback ?? ((f: () => void) => window.setTimeout(f, 200));
+    this.warmTimer = idle(() => {
+      this.warmTimer = 0;
+      if (this.disposed || this.introRun) return;
+      this.warmUp();
+      this.requestRender();
+    }) as number;
+  }
+
   /** Puts every piece straight into place if the set-up is still playing. */
   skipIntro() {
     this.introRun?.finish();
@@ -2146,6 +2196,7 @@ export class BoardScene {
   private async bite(s: SnakeRig, tok: THREE.Group, hooks: MoveHooks) {
     // The head lies on the board with the pawn standing on it. The skull lifts open while the
     // lower jaw stays down on the board, the tongue flicks out, the pawn is tossed up a little.
+    s.busy = true;
     const pitch = new THREE.Quaternion();
     const y0 = tok.position.y;
     const strike = (t: number) => {
@@ -2161,6 +2212,34 @@ export class BoardScene {
     const rig = tok.userData.rig as THREE.Group;
     this.tween(300, linear, (t) => rig.rotation.set(Math.sin(t * Math.PI * 5) * 0.3 * (1 - t), 0, 0));
     await this.tween(260 * this.speed, easeInOut, (t) => strike(1 - t));
+    s.busy = false;
+  }
+
+  /**
+   * Every so often the snakes come alive: one after another along the board, each lifts its head
+   * a touch and flicks its tongue out twice, the way a real snake tastes the air.
+   */
+  private flickTongues() {
+    if (this.disposed || this.reduced || this.introRun || document.hidden) return;
+    const pitch = new THREE.Quaternion();
+    [...this.snakes.values()].forEach((s, i) => {
+      this.wait(i * 160).then(() => {
+        if (s.busy || this.disposed) return;
+        this.tween(900, linear, (t) => {
+          if (s.busy) return;
+          const lift = Math.sin(Math.PI * t); // head up and back down over the whole flick
+          const flick = Math.abs(Math.sin(Math.PI * 2 * Math.min(1, t * 1.25))); // two flicks
+          s.head.quaternion.copy(s.restQuat).multiply(pitch.setFromAxisAngle(AXIS_X, -0.14 * lift));
+          s.jaw.rotation.x = 0.06 * lift;
+          s.tongue.scale.setScalar(Math.max(0.001, flick));
+        }).then(() => {
+          if (s.busy) return;
+          s.head.quaternion.copy(s.restQuat);
+          s.jaw.rotation.x = 0;
+          s.tongue.scale.setScalar(0.001);
+        });
+      });
+    });
   }
 
   nudge(i: number) {
@@ -2293,10 +2372,11 @@ export class BoardScene {
     // The top view squares the board up with Start at the bottom, so every number reads the right
     // way up and the board fills the space. Back in 3D it returns to its resting angle.
     const az = !changed ? a.az : mode === "top" ? TAU * Math.round(a.az / TAU) : this.restAz(a.az);
-    this.tween(650, easeInOut, (t) => {
+    if (a.top !== top) this.tween(650, easeInOut, (t) => this.setTopness(THREE.MathUtils.lerp(a.top, top, t)));
+    if (!changed && a.el === el) return;
+    this.turn(650, easeInOut, (t) => {
       this.el = THREE.MathUtils.lerp(a.el, el, t);
       this.az = THREE.MathUtils.lerp(a.az, az, t);
-      this.setTopness(THREE.MathUtils.lerp(a.top, top, t));
     });
   }
 
@@ -2321,7 +2401,7 @@ export class BoardScene {
     const from = this.az;
     const to = Math.round((from + fling) / QUARTER) * QUARTER;
     this.vaz = 0;
-    this.tween(360, easeOut, (t) => {
+    this.turn(360, easeOut, (t) => {
       this.az = THREE.MathUtils.lerp(from, to, t);
     });
   }
@@ -2331,7 +2411,7 @@ export class BoardScene {
     this.vaz = 0;
     const from = this.az;
     const to = Math.round((this.az + (dir * Math.PI) / 2) / (Math.PI / 4)) * (Math.PI / 4);
-    this.tween(620, easeInOut, (t) => {
+    this.turn(620, easeInOut, (t) => {
       this.az = THREE.MathUtils.lerp(from, to, t);
     });
   }
@@ -2353,7 +2433,9 @@ export class BoardScene {
     this.vaz = 0;
     this.follow = null;
     this.settle = null;
-    this.tween(600, easeInOut, (t) => {
+    // Long swings take a little longer, so the board turns at an even, unhurried pace.
+    const ms = Math.min(1100, 450 + 230 * Math.abs(target - a.az));
+    this.turn(ms, sineInOut, (t) => {
       this.az = THREE.MathUtils.lerp(a.az, target, t);
       this.el = THREE.MathUtils.lerp(a.el, el, t);
       this.zoom = THREE.MathUtils.lerp(a.z, 1, t);
@@ -2374,7 +2456,7 @@ export class BoardScene {
         const a = { az: this.az, el: this.el };
         const az = compact ? TAU * Math.round(a.az / TAU) : this.restAz(a.az);
         const el = this.restEl();
-        this.tween(animate && from.w > 1 ? 700 : 0, easeInOut, (t) => {
+        this.turn(animate && from.w > 1 ? 700 : 0, easeInOut, (t) => {
           this.az = THREE.MathUtils.lerp(a.az, az, t);
           this.el = THREE.MathUtils.lerp(a.el, el, t);
         });
@@ -2621,6 +2703,22 @@ export class BoardScene {
     this.requestRender();
   }
 
+  /**
+   * A tween that turns or tilts the camera. Only one runs at a time: a new one takes over from
+   * wherever the last left off, so two never fight over the angle and the board never jumps.
+   */
+  private turn(ms: number, ease: (t: number) => number, fn: (t: number) => void) {
+    const old = this.turning;
+    if (old) {
+      this.tweens = this.tweens.filter((t) => t !== old);
+      old.resolve();
+    }
+    const p = this.tween(ms, ease, fn);
+    this.turning = ms > 0 && !this.disposed ? this.tweens[this.tweens.length - 1] : null;
+    return p;
+  }
+  private turning: Tween | null = null;
+
   private tween(ms: number, ease: (t: number) => number, fn: (t: number) => void): Promise<void> {
     return new Promise((resolve) => {
       if (ms <= 0 || this.disposed) {
@@ -2715,15 +2813,18 @@ export class BoardScene {
 
     this.updateCamera();
     this.ink.render(this.renderer, this.scene, this.camera);
+    freeRetired();
     if (alive) this.requestRender();
   };
 
   dispose() {
     this.disposed = true;
     this.ro.disconnect();
+    window.clearInterval(this.flickTimer);
     this.tweens.forEach((t) => t.resolve());
     this.tweens = [];
     disposeTree(this.scene);
+    freeRetired();
     this.ink.dispose();
     this.env.dispose();
     this.renderer.dispose();
@@ -2781,9 +2882,19 @@ function disposeTree(root: THREE.Object3D) {
   mesh.geometry?.dispose();
   const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
   if (mat) {
-    for (const m of Array.isArray(mat) ? mat : [mat]) {
-      (m as THREE.MeshBasicMaterial).map?.dispose();
-      m.dispose();
-    }
+    for (const m of Array.isArray(mat) ? mat : [mat]) retired.push(m);
+  }
+}
+
+/**
+ * Materials taken off the board, freed only after the next frame. Freeing a material lets three
+ * drop its compiled shader, and a rebuilt piece would then have to compile it again; by then the
+ * new pieces hold on to the same shader, so it stays.
+ */
+const retired: THREE.Material[] = [];
+function freeRetired() {
+  for (const m of retired.splice(0)) {
+    (m as THREE.MeshBasicMaterial).map?.dispose();
+    m.dispose();
   }
 }
