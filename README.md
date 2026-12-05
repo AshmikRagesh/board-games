@@ -1,5 +1,7 @@
 # Board games
 
+**Play it:** https://ashmikragesh.github.io/board-games/
+
 A home for browser board games, one folder per game. They share a look: the board is a chunky, drawn 3D toy, and the UI around it is flat and quiet (hairline panels, no offset shadows, Rubik for text, Bungee only for logos and the board). `BRAINSTORM.md` has the original notes for the platform.
 
 | Game | Folder | Status |
@@ -28,3 +30,7 @@ cd snakes-and-ladders
 deno test --allow-import src/game
 deno run -A npm:vite build
 ```
+
+## Publishing
+
+Every push to `main` runs `.github/workflows/pages.yml`: it tests and builds Snakes & Ladders and publishes it to GitHub Pages, usually within a minute or two.
