@@ -797,22 +797,42 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
   const w = state.players[state.winner!];
   const order = standings(state);
   const st = state.stats[state.winner!];
-  const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
   const won = awards(state, feats);
   return (
-    <div className="win-scrim">
-      <div className="box win" role="dialog" aria-modal="true" aria-labelledby="win-h" style={{ ["--c" as string]: w.color }}>
-        <Pawn color={w.color} mark={w.mark as Mark} size={64} />
+    <div className="win-scrim is-win" style={{ ["--c" as string]: w.color }}>
+      <Confetti colors={state.players.map((p) => p.color)} />
+      <div className="box win" role="dialog" aria-modal="true" aria-labelledby="win-h">
+        <div className="win-hero" aria-hidden>
+          <span className="win-rays" />
+          <svg className="win-crown" viewBox="0 0 40 26">
+            <path d="M3 22 L5 6 L13 14 L20 3 L27 14 L35 6 L37 22 Z" />
+            <rect x="3" y="21" width="34" height="4" rx="2" />
+          </svg>
+          <span className="win-pawn">
+            <Pawn color={w.color} mark={w.mark as Mark} size={72} />
+          </span>
+        </div>
         <h2 id="win-h">{says(w.name, "You win!", `${w.name} wins!`)}</h2>
-        <p>
-          {n(st.rolls, "roll")} · {n(st.ladders, "ladder")} · {n(st.snakes, "snake")}
-        </p>
+        <dl className="win-stats">
+          <div>
+            <dt>{st.rolls === 1 ? "roll" : "rolls"}</dt>
+            <dd>{st.rolls}</dd>
+          </div>
+          <div>
+            <dt>{st.ladders === 1 ? "ladder" : "ladders"}</dt>
+            <dd>{st.ladders}</dd>
+          </div>
+          <div>
+            <dt>{st.snakes === 1 ? "snake" : "snakes"}</dt>
+            <dd>{st.snakes}</dd>
+          </div>
+        </dl>
         <ol className="podium">
           {order.map((i, rank) => {
             const p = state.players[i];
             return (
-              <li key={i}>
-                <span className="rank">{rank + 1}</span>
+              <li key={i} style={{ animationDelay: `${450 + rank * 90}ms` }}>
+                <span className={`rank rank-${rank + 1}`}>{rank + 1}</span>
                 <Pawn color={p.color} mark={p.mark as Mark} size={22} />
                 <span className="pname">{p.name}</span>
                 <span className="psq">{state.positions[i]}</span>
@@ -822,10 +842,10 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
         </ol>
         {won.length > 0 && (
           <ul className="awards">
-            {won.map((a) => {
+            {won.map((a, k) => {
               const p = state.players[a.who];
               return (
-                <li key={a.title} style={{ ["--c" as string]: p.color }}>
+                <li key={a.title} style={{ ["--c" as string]: p.color, animationDelay: `${700 + k * 90}ms` }}>
                   <Pawn color={p.color} mark={p.mark as Mark} size={20} />
                   <div>
                     <strong>{a.title}</strong>
@@ -847,6 +867,39 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Paper confetti that rains down behind the win card once. */
+function Confetti({ colors }: { colors: string[] }) {
+  const [bits] = useState(() =>
+    Array.from({ length: 46 }, (_, k) => ({
+      left: Math.random() * 100,
+      delay: Math.random() * 1400,
+      dur: 2200 + Math.random() * 1600,
+      drift: (Math.random() - 0.5) * 120,
+      spin: (Math.random() < 0.5 ? -1 : 1) * (360 + Math.random() * 540),
+      color: [...colors, "#f3b419", "#ffffff"][k % (colors.length + 2)],
+      round: k % 5 === 0,
+    }))
+  );
+  return (
+    <div className="rain" aria-hidden>
+      {bits.map((b, k) => (
+        <i
+          key={k}
+          className={b.round ? "is-round" : undefined}
+          style={{
+            left: `${b.left}%`,
+            background: b.color,
+            animationDelay: `${b.delay}ms`,
+            animationDuration: `${b.dur}ms`,
+            ["--drift" as string]: `${b.drift}px`,
+            ["--spin" as string]: `${b.spin}deg`,
+          }}
+        />
+      ))}
     </div>
   );
 }

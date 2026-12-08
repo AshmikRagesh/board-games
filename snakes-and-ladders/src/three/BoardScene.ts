@@ -1048,7 +1048,7 @@ export class BoardScene {
   private activeIndex = -1;
   private dust: THREE.Mesh[] = [];
   private confetti!: THREE.InstancedMesh;
-  private confettiState: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; w: THREE.Vector3 }[] = [];
+  private confettiState: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; w: THREE.Vector3; live: boolean }[] = [];
   private confettiUntil = 0;
   private theme: Theme = THEMES[0];
   private board: BoardLayout | null = null;
@@ -1265,24 +1265,28 @@ export class BoardScene {
     label.rotation.x = -Math.PI / 2;
     label.position.set(-3.0, 0.004, START_Z);
 
-    // Finish flag on 100.
+    // Finish flag on 100: a gold base and knob on a white pole, and a checked flag made as a thin
+    // slab of cloth (not a single sheet), so it is solid and properly lit from behind too.
     const flag = new THREE.Group();
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 16), paint("#ffffff", undefined, { roughness: 0.3 }));
-    pole.position.y = 0.62;
-    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.4, 6, 1), this.mat.flag);
-    this.mat.flag.side = THREE.DoubleSide;
-    // a little ripple baked into the cloth
-    const cp = cloth.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < cp.count; i++) cp.setZ(i, Math.sin((cp.getX(i) + 0.31) * 9) * 0.04);
-    cloth.geometry.computeVertexNormals();
+    const goldPaint = paint(PAL.gold, undefined, { roughness: 0.3, metalness: 0.15 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.07, 24), goldPaint);
+    base.position.y = 0.035;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 1.24, 16), paint("#ffffff", undefined, { roughness: 0.3 }));
+    pole.position.y = 0.66;
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.062, 20, 14), goldPaint);
+    knob.position.y = 1.31;
+    const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.4, 0.018, 18, 4, 1), this.mat.flag);
+    this.mat.flag.side = THREE.FrontSide;
+    cloth.userData.rest = Float32Array.from((cloth.geometry.attributes.position as THREE.BufferAttribute).array);
     cloth.position.set(0.31, 1.03, 0);
-    flag.add(pole, cloth);
+    flag.add(base, pole, knob, cloth);
     flag.traverse((o) => (o.castShadow = true));
     const f = sqPos(100);
     flag.position.set(f.x - 0.32, 0, f.z - 0.32);
     flag.rotation.y = -Math.PI / 5;
     this.flag = flag;
     this.flagCloth = cloth;
+    this.waveFlag(0, 0.04);
 
     this.scene.add(plinth, frame, this.tiles, sheet, pad, well, label, flag);
   }
@@ -1377,14 +1381,14 @@ export class BoardScene {
       this.dust.push(ring);
       this.scene.add(ring);
     }
-    const COUNT = 180;
+    const COUNT = 300;
     this.confetti = fxOnly(
       new THREE.InstancedMesh(new THREE.PlaneGeometry(0.1, 0.17), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), COUNT),
     );
     this.confetti.visible = false;
     this.confetti.frustumCulled = false;
     for (let i = 0; i < COUNT; i++) {
-      this.confettiState.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3() });
+      this.confettiState.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3(), live: false });
       this.confetti.setColorAt(i, new THREE.Color("#ffffff"));
     }
     this.scene.add(this.confetti);
@@ -2161,8 +2165,14 @@ export class BoardScene {
     const el = document.createElement("div");
     el.className = `callout callout-${tone}${big ? " is-big" : ""}`;
     el.style.setProperty("--tilt", `${(Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3)}deg`);
-    el.style.left = `${((at.x + 1) / 2) * W}px`;
-    el.style.top = `${((1 - at.y) / 2) * H}px`;
+    // Kept inside the board area, so a pop-up over a square near an edge isn't cut off.
+    // (the frame is the part of the canvas not covered by the bars and panels).
+    const f = this.frameRect.w > 1 ? this.frameRect : { x: 0, y: 0, w: W, h: H };
+    const edge = Math.min(big ? 120 : 90, f.w / 2);
+    const x = Math.min(f.x + f.w - edge, Math.max(f.x + edge, ((at.x + 1) / 2) * W));
+    const y = Math.min(f.y + f.h - 10, Math.max(f.y + (big ? 96 : 76), ((1 - at.y) / 2) * H));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
     const sparks = tone === "good" || tone === "gold" ? (big ? 14 : 10) : 0;
     el.innerHTML =
       (sparks ? `<span class="burst" aria-hidden="true">${"<i></i>".repeat(sparks)}</span>` : "") +
@@ -2413,12 +2423,60 @@ export class BoardScene {
     });
   }
 
+  /**
+   * Ripples the flag: a wave that runs out from the pole, growing towards the free edge.
+   * `phase` moves the wave along; the cloth keeps its thickness.
+   */
+  private waveFlag(phase: number, amp: number) {
+    const pos = this.flagCloth.geometry.attributes.position as THREE.BufferAttribute;
+    const rest = this.flagCloth.userData.rest as Float32Array;
+    for (let i = 0; i < pos.count; i++) {
+      const x = rest[i * 3] + 0.31; // 0 at the pole, 0.62 at the free edge
+      const y = rest[i * 3 + 1];
+      const reach = 0.35 + 0.65 * (x / 0.62);
+      pos.setZ(i, rest[i * 3 + 2] + Math.sin(x * 9 - phase + y * 1.5) * amp * reach);
+    }
+    pos.needsUpdate = true;
+    this.flagCloth.geometry.computeVertexNormals();
+  }
+
+  /** A wave of gold that runs across the board from square 100 and fades away. */
+  private goldWave(ms: number) {
+    const gold = new THREE.Color(PAL.gold);
+    const base = Array.from({ length: 100 }, (_, k) => this.shownTile(k + 1, new THREE.Color()));
+    const top = squareToCell(100);
+    const dist = base.map((_, k) => {
+      const { row, col } = squareToCell(k + 1);
+      return Math.hypot(row - top.row, col - top.col) / Math.hypot(9, 9);
+    });
+    const c = new THREE.Color();
+    return this.tween(ms, linear, (t) => {
+      const front = t * 1.5;
+      for (let k = 0; k < 100; k++) {
+        const d = front - dist[k];
+        const glow = d > 0 && d < 0.45 ? Math.sin((d / 0.45) * Math.PI) * 0.7 : 0;
+        this.tiles.setColorAt(k, c.copy(base[k]).lerp(gold, glow));
+      }
+      this.tiles.instanceColor!.needsUpdate = true;
+    });
+  }
+
   async celebrate(i: number) {
     const tok = this.tokens[i];
     if (!tok) return;
     const rig = tok.userData.rig as THREE.Group;
     this.marker.visible = false;
-    this.burstConfetti(tok.position.clone().setY(0.6), this.players.map((p) => p.color));
+    const colors = this.players.map((p) => p.color);
+    this.burstConfetti(tok.position.clone().setY(0.6), colors, 0, 140);
+    if (!this.reduced) {
+      // Two more bursts from the far corners of the board, a moment later, like fireworks.
+      window.setTimeout(() => this.burstConfetti(sqPos(91).setY(0.4), colors, 140, 220), 380);
+      window.setTimeout(() => this.burstConfetti(sqPos(10).setY(0.4), colors, 220, 300), 640);
+      this.goldWave(1500);
+      this.tween(2600, linear, (t) => this.waveFlag(t * Math.PI * 10, 0.04 + 0.05 * Math.sin(Math.PI * t))).then(() =>
+        this.waveFlag(0, 0.04)
+      );
+    }
     for (let k = 0; k < 2; k++) {
       await this.tween(620, linear, (t) => {
         rig.position.y = Math.sin(Math.PI * t) * 1.1;
@@ -2470,10 +2528,15 @@ export class BoardScene {
     }).then(() => (ring.visible = false));
   }
 
-  private burstConfetti(origin: THREE.Vector3, colors: string[]) {
+  /** Throws confetti pieces `from`..`to` (all of them by default) up from `origin`. */
+  private burstConfetti(origin: THREE.Vector3, colors: string[], from = 0, to = this.confettiState.length) {
+    if (this.disposed) return;
     const palette = [...colors, PAL.gold, "#ffffff", PAL.ink];
     const c = new THREE.Color();
-    this.confettiState.forEach((s, i) => {
+    if (!this.confetti.visible) this.confettiState.forEach((s) => (s.live = false));
+    this.confettiState.slice(from, to).forEach((s, j) => {
+      const i = from + j;
+      s.live = true;
       s.p.copy(origin);
       const a = Math.random() * Math.PI * 2;
       const sp = 1.2 + Math.random() * 2.6;
@@ -2484,7 +2547,7 @@ export class BoardScene {
     });
     this.confetti.instanceColor!.needsUpdate = true;
     this.confetti.visible = true;
-    this.confettiUntil = performance.now() + 3200;
+    this.confettiUntil = Math.max(this.confettiUntil, performance.now() + 3200);
     this.requestRender();
   }
 
@@ -2497,7 +2560,13 @@ export class BoardScene {
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const one = new THREE.Vector3(1, 1, 1);
+    const none = new THREE.Vector3(0, 0, 0);
     this.confettiState.forEach((s, i) => {
+      if (!s.live) {
+        m.compose(s.p, q.identity(), none);
+        this.confetti.setMatrixAt(i, m);
+        return;
+      }
       s.v.y -= 9 * dt;
       s.v.multiplyScalar(1 - 1.4 * dt);
       s.p.addScaledVector(s.v, dt);
