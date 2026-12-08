@@ -280,7 +280,11 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                   type="button"
                   role="radio"
                   aria-checked={setup.rules.finish === k}
-                  onClick={() => setRule("finish", k)}
+                  onClick={() => {
+                    if (setup.rules.finish === k) return;
+                    sfx.toggle();
+                    setRule("finish", k);
+                  }}
                 >
                   {label}
                 </button>
@@ -329,7 +333,7 @@ function rulesSummary(r: HouseRules) {
   return text[0].toUpperCase() + text.slice(1);
 }
 
-/** A real checkbox with a drawn box, used for the Bot column and the house rules. */
+/** A real checkbox with a drawn box, used for the house rules. */
 function Check({
   checked,
   onChange,

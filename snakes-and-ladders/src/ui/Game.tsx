@@ -295,6 +295,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
     scene.setBoard(s.board);
     scene.setPlayers(s.players, s.positions);
     say(s.turn, resume ? "Welcome back! Picking up where you left off…" : "Setting up the board…");
+    scene.onFlick = () => sfx.tongue();
     const id = gameId.current;
     scene
       .intro({
@@ -312,6 +313,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
       });
     return () => {
       gameId.current++;
+      scene.onFlick = undefined;
       scene.skipIntro();
       window.clearTimeout(cpuTimer.current);
       if (holdTimer.current !== null) window.clearInterval(holdTimer.current);
@@ -499,7 +501,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
             <Pawn color={p.color} mark={p.mark as Mark} size={19} />
           </span>
           <span className="mini-name">{p.name}</span>
-          <b>{state.positions[i] === 0 ? "–" : state.positions[i]}</b>
+          <b>{state.positions[i] === 0 ? "—" : state.positions[i]}</b>
         </span>
       ))}
     </span>
@@ -523,7 +525,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
                 </span>
                 <span className="racer-sq">{pos === 0 ? "—" : pos}</span>
               </div>
-              <div className="track" aria-label={`Square ${pos} of 100`}>
+              <div className="track" aria-label={pos === 0 ? "Not on the board yet" : `Square ${pos} of 100`}>
                 {Array.from({ length: 10 }, (_, k) => (
                   <i key={k} className={pos >= (k + 1) * 10 ? "full" : pos > k * 10 ? "part" : ""} />
                 ))}
@@ -779,7 +781,8 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
 function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats: Feats[]; onRematch: () => void; onMenu: () => void }) {
   const w = state.players[state.winner!];
   const order = standings(state);
-  const rolls = state.stats.reduce((a, s) => a + s.rolls, 0);
+  const st = state.stats[state.winner!];
+  const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
   const won = awards(state, feats);
   return (
     <div className="win-scrim">
@@ -787,7 +790,7 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
         <Pawn color={w.color} mark={w.mark as Mark} size={64} />
         <h2 id="win-h">{says(w.name, "You win!", `${w.name} wins!`)}</h2>
         <p>
-          {rolls} rolls · {state.stats[state.winner!].ladders} ladders · {state.stats[state.winner!].snakes} snakes
+          {n(st.rolls, "roll")} · {n(st.ladders, "ladder")} · {n(st.snakes, "snake")}
         </p>
         <ol className="podium">
           {order.map((i, rank) => {

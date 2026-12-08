@@ -60,6 +60,8 @@ function initialQuality() {
   return mem !== undefined && mem <= 2 ? 2 : mem !== undefined && mem <= 4 ? 1 : 0;
 }
 
+/** When the tongue is out during a flick, in seconds: [out, in] pairs (two flicks). */
+const FLICK_OUT = [0.26, 0.6, 0.72, 1.12];
 /** How often a few snakes flick their tongues while nothing else is going on. */
 const FLICK_EVERY = 10_000;
 const sineInOut = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * t);
@@ -86,6 +88,7 @@ const LAYER_FX = 1; // drawn, but not outlined
 
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const TARGET = new THREE.Vector3(0, -0.15, 0.7);
 const HEAD_SCALE = 1;
 /** A raised rounded frame round a square, coloured to match the snake whose head is on it. */
@@ -651,17 +654,33 @@ function snakeHead(style: SkinStyle, base: string, band: string) {
     group.add(nostril);
   }
 
+  // Forked tongue: a slim stem that tapers to two fine, splayed tips. It's built in three
+  // layers, so it can shoot out (reach), flutter up and down while out (flutter) and open its
+  // fork (the two tips), independently. The outer group's scale shows or hides the whole thing.
   const tongue = new THREE.Group();
-  const tMat = paint("#D8294F");
-  const stem = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.2), tMat);
-  stem.position.z = 0.1;
-  tongue.add(stem);
+  const reach = new THREE.Group();
+  const flutter = new THREE.Group();
+  const tMat = paint("#D8294F", undefined, { roughness: 0.3 });
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.026, 0.25, 12), tMat);
+  stem.rotation.x = Math.PI / 2;
+  stem.position.z = 0.125;
+  flutter.add(stem);
+  const tips: THREE.Object3D[] = [];
   for (const sd of [-1, 1]) {
-    const fork = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.08), tMat);
-    fork.position.set(0.02 * sd, 0, 0.23);
-    fork.rotation.y = 0.45 * sd;
-    tongue.add(fork);
+    const tip = new THREE.Group();
+    tip.position.z = 0.24;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.11, 10), tMat);
+    cone.rotation.x = Math.PI / 2;
+    cone.position.z = 0.05;
+    tip.add(cone);
+    tip.rotation.y = 0.32 * sd;
+    tip.userData.side = sd;
+    flutter.add(tip);
+    tips.push(tip);
   }
+  reach.add(flutter);
+  tongue.add(reach);
+  tongue.userData = { reach, flutter, tips };
   tongue.position.set(0, MOUTH + headDip(1), HEAD_FRONT - 0.06);
   tongue.scale.setScalar(0.001);
   group.add(tongue);
@@ -2270,6 +2289,10 @@ export class BoardScene {
     // The head lies on the board with the pawn standing on it. The skull lifts open while the
     // lower jaw stays down on the board, the tongue flicks out, the pawn is tossed up a little.
     s.busy = true;
+    // A bite can cut a flick short: put the tongue back to full length and still.
+    const parts = s.tongue.userData as { reach: THREE.Object3D; flutter: THREE.Object3D };
+    parts.reach.scale.z = 1;
+    parts.flutter.rotation.x = 0;
     const pitch = new THREE.Quaternion();
     const y0 = tok.position.y;
     const strike = (t: number) => {
@@ -2295,29 +2318,70 @@ export class BoardScene {
    */
   private flickTongues() {
     if (this.disposed || this.reduced || this.introRun || document.hidden) return;
-    const pitch = new THREE.Quaternion();
     const all = [...this.snakes.values()];
     for (let i = all.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [all[i], all[j]] = [all[j], all[i]];
     }
-    all.slice(0, 3 + Math.round(Math.random())).forEach((s) => {
+    all.slice(0, 3 + Math.round(Math.random())).forEach((s, i) => {
       this.wait(Math.random() * 3000).then(() => {
         if (s.busy || this.disposed) return;
-        this.tween(900, linear, (t) => {
-          if (s.busy) return;
-          const lift = Math.sin(Math.PI * t); // head up and back down over the whole flick
-          const flick = Math.abs(Math.sin(Math.PI * 2 * Math.min(1, t * 1.25))); // two flicks
-          s.head.quaternion.copy(s.restQuat).multiply(pitch.setFromAxisAngle(AXIS_X, -0.14 * lift));
-          s.jaw.rotation.x = 0.06 * lift;
-          s.tongue.scale.setScalar(Math.max(0.001, flick));
-        }).then(() => {
-          if (s.busy) return;
-          s.head.quaternion.copy(s.restQuat);
-          s.jaw.rotation.x = 0;
-          s.tongue.scale.setScalar(0.001);
-        });
+        // One hiss a round is enough: more would turn into noise.
+        if (i === 0) window.setTimeout(() => this.onFlick?.(), FLICK_OUT[0] * 1000);
+        this.tasteAir(s);
       });
+    });
+  }
+
+  /** Called when a snake starts flicking its tongue, for the hiss. */
+  onFlick?: () => void;
+
+  /**
+   * How a snake tastes the air: it raises its head and turns it a little to one side, then the
+   * tongue darts out, flutters up and down with its fork spread, and snaps back, twice, the
+   * second time a touch longer. Then the head settles.
+   */
+  private tasteAir(s: SnakeRig) {
+    const { reach, flutter, tips } = s.tongue.userData as { reach: THREE.Object3D; flutter: THREE.Object3D; tips: THREE.Object3D[] };
+    const pitch = new THREE.Quaternion();
+    const yaw = new THREE.Quaternion();
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const DUR = 1.3;
+    const reset = () => {
+      s.head.quaternion.copy(s.restQuat);
+      s.jaw.rotation.x = 0;
+      s.tongue.scale.setScalar(0.001);
+      reach.scale.z = 1;
+      flutter.rotation.x = 0;
+    };
+    return this.tween(DUR * 1000, linear, (t) => {
+      if (s.busy) return;
+      const sec = t * DUR;
+      // Head: up and turned over the first fifth, held, then down over the last fifth.
+      const hold = Math.min(easeOut(clamp01(sec / 0.22)), easeInOut(clamp01((DUR - sec) / 0.28)));
+      s.head.quaternion
+        .copy(s.restQuat)
+        .multiply(yaw.setFromAxisAngle(AXIS_Y, 0.16 * side * hold))
+        .multiply(pitch.setFromAxisAngle(AXIS_X, -0.16 * hold));
+      s.jaw.rotation.x = 0.05 * hold;
+      // Tongue: how far out it is, from each flick's window.
+      let out = 0;
+      for (let k = 0; k < FLICK_OUT.length; k += 2) {
+        const a = FLICK_OUT[k];
+        const b = FLICK_OUT[k + 1];
+        if (sec <= a || sec >= b) continue;
+        const shoot = easeOut(clamp01((sec - a) / 0.07)) * (1 + 0.12 * Math.sin(Math.PI * clamp01((sec - a) / 0.14)));
+        const back = clamp01((b - sec) / 0.08);
+        out = Math.min(shoot, back);
+      }
+      s.tongue.scale.setScalar(out > 0.001 ? 1 : 0.001);
+      reach.scale.z = Math.max(0.001, out);
+      // While out it quivers up and down quickly, and the fork opens and closes with it.
+      const q = Math.sin(sec * Math.PI * 2 * 13);
+      flutter.rotation.x = 0.32 * q * out;
+      for (const tip of tips) tip.rotation.y = (0.24 + 0.16 * Math.abs(q)) * (tip.userData.side as number);
+    }).then(() => {
+      if (!s.busy) reset();
     });
   }
 
