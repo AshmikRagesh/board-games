@@ -1,0 +1,25 @@
+# Runs the tests and a build on every pull request, so nothing reaches main (and players) broken.
+name: Check
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: snakes-and-ladders
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno install
+      - run: deno run -A npm:typescript/tsc --noEmit -p .
+      - run: deno test --allow-import src/game
+      - run: deno run -A npm:vite build

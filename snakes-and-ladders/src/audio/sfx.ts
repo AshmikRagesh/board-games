@@ -63,15 +63,18 @@ function audio(): AudioContext {
   return ctx;
 }
 
-// Browsers (iOS especially) only allow audio after a user gesture.
+// Browsers (iOS especially) only allow audio after a user gesture, and iOS also pauses it
+// ("interrupted") when a call comes in or the player switches apps. Every tap or key wakes it
+// again if it isn't running, and so does coming back to the tab.
 if (typeof window !== "undefined") {
-  const unlock = () => {
+  const wake = () => {
     const c = audio();
-    if (c.state === "suspended") c.resume();
-    if (c.state === "running") events.forEach((e) => window.removeEventListener(e, unlock, true));
+    if (c.state !== "running") c.resume().catch(() => {});
   };
-  const events = ["pointerdown", "keydown", "touchend"];
-  events.forEach((e) => window.addEventListener(e, unlock, true));
+  for (const e of ["pointerdown", "keydown", "touchend"]) window.addEventListener(e, wake, true);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && ctx) wake();
+  });
 }
 
 export function isMuted() {
@@ -358,13 +361,21 @@ const sounds = {
   slither() {
     hiss(0.42, { freq: 2600, to: 5600, q: 2.2, vol: 0.07, attack: 0.12 });
   },
+  /**
+   * A snake tasting the air: two soft, breathy hisses in time with its two tongue flicks, the
+   * second a little longer. Quiet, so it sits under the game rather than on top of it.
+   */
+  tongue() {
+    hiss(0.22, { freq: 6200, to: 5200, q: 0.9, vol: 0.05, attack: 0.03 });
+    hiss(0.34, { freq: 6000, to: 4600, q: 0.9, vol: 0.06, attack: 0.04, at: 0.46 });
+  },
   whoosh() {
     hiss(0.38, { freq: 300, to: 2200, q: 1.6, vol: 0.13, attack: 0.12 });
   },
 };
 
 // Stop the same sound from stacking if it is triggered many times in a row.
-const minGap: Partial<Record<keyof typeof sounds, number>> = { slither: 0.06, place: 0.04, button: 0.03, land: 0.05, diceLand: 0.05, rattle: 0.05 };
+const minGap: Partial<Record<keyof typeof sounds, number>> = { tongue: 2, slither: 0.06, place: 0.04, button: 0.03, land: 0.05, diceLand: 0.05, rattle: 0.05 };
 const lastPlayed = new Map<string, number>();
 
 type Sounds = typeof sounds;

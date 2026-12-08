@@ -119,6 +119,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                       className="seat-name"
                       value={seat.name}
                       maxLength={12}
+                      placeholder={`Player ${i + 1}`}
                       spellCheck={false}
                       aria-label={`Player ${i + 1} name`}
                       onChange={(e) => update(i, { name: e.target.value })}
@@ -188,7 +189,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
         </section>
 
         <section className="sect" aria-labelledby="h-board">
-          <h2 id="h-board">Pick a board</h2>
+          <h2 id="h-board">Pick a look</h2>
           <div className="boards" role="radiogroup" aria-labelledby="h-board">
             {THEMES.map((t) => (
               <button
@@ -280,7 +281,11 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                   type="button"
                   role="radio"
                   aria-checked={setup.rules.finish === k}
-                  onClick={() => setRule("finish", k)}
+                  onClick={() => {
+                    if (setup.rules.finish === k) return;
+                    sfx.toggle();
+                    setRule("finish", k);
+                  }}
                 >
                   {label}
                 </button>
@@ -329,7 +334,7 @@ function rulesSummary(r: HouseRules) {
   return text[0].toUpperCase() + text.slice(1);
 }
 
-/** A real checkbox with a drawn box, used for the Bot column and the house rules. */
+/** A real checkbox with a drawn box, used for the house rules. */
 function Check({
   checked,
   onChange,

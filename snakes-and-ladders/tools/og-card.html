@@ -1,0 +1,29 @@
+<!doctype html>
+<!--
+  The link-preview card (public/og.png), drawn from the real board. Regenerate with
+  tools/make-og.sh while the dev server runs. Not part of the built site.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <style>
+      html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #efe8da; }
+      .copy { position: fixed; left: 64px; top: 0; bottom: 0; width: 430px; display: grid; align-content: center; gap: 22px; z-index: 2; color: #1b1712; }
+      h1 { margin: 0; font: 400 64px/0.98 "Bungee", sans-serif; letter-spacing: -0.01em; }
+      h1 span { display: block; color: #e8462b; }
+      p { margin: 0; font: 500 27px/1.3 "Rubik", sans-serif; color: #3a332b; }
+      #slot { position: fixed; left: 440px; top: -60px; width: 800px; height: 750px; }
+      .scene-host { position: fixed; inset: 0; }
+      .scene-overlay { display: none; }
+    </style>
+  </head>
+  <body>
+    <div class="scene-host" id="host"></div>
+    <div class="copy">
+      <h1>Snakes &amp;<span>Ladders</span></h1>
+      <p>A chunky 3D board for 2 to 6 players on one screen.</p>
+    </div>
+    <div id="slot"></div>
+    <script type="module" src="./og-card.ts"></script>
+  </body>
+</html>

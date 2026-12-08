@@ -43,8 +43,27 @@ const linear = (t: number) => t;
 const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
 /** Overshoots a little, then settles: things that pop into place. */
 const backOut = (t: number) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
-/** How often the snakes flick their tongues while nothing else is going on. */
-const FLICK_EVERY = 20_000;
+// A new key, so a level wrongly saved on a computer by the first version is ignored.
+const QUALITY_KEY = "gb-snl:quality-touch";
+/** Phones and tablets: the only devices that ever get the lighter look. */
+const TOUCH = typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+/** Where to start: what this device settled on last time, else a guess from its memory. */
+function initialQuality() {
+  if (!TOUCH) return 0;
+  try {
+    const saved = Number(localStorage.getItem(QUALITY_KEY));
+    if (saved >= 1 && saved <= 2) return saved;
+  } catch {
+    /* no storage */
+  }
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return mem !== undefined && mem <= 2 ? 2 : mem !== undefined && mem <= 4 ? 1 : 0;
+}
+
+/** When the tongue is out during a flick, in seconds: [out, in] pairs (two flicks). */
+const FLICK_OUT = [0.26, 0.6, 0.72, 1.12];
+/** How often a few snakes flick their tongues while nothing else is going on. */
+const FLICK_EVERY = 10_000;
 const sineInOut = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * t);
 
 const ISO_EL = THREE.MathUtils.degToRad(33);
@@ -69,6 +88,7 @@ const LAYER_FX = 1; // drawn, but not outlined
 
 const UP = new THREE.Vector3(0, 1, 0);
 const AXIS_X = new THREE.Vector3(1, 0, 0);
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const TARGET = new THREE.Vector3(0, -0.15, 0.7);
 const HEAD_SCALE = 1;
 /** A raised rounded frame round a square, coloured to match the snake whose head is on it. */
@@ -634,17 +654,33 @@ function snakeHead(style: SkinStyle, base: string, band: string) {
     group.add(nostril);
   }
 
+  // Forked tongue: a slim stem that tapers to two fine, splayed tips. It's built in three
+  // layers, so it can shoot out (reach), flutter up and down while out (flutter) and open its
+  // fork (the two tips), independently. The outer group's scale shows or hides the whole thing.
   const tongue = new THREE.Group();
-  const tMat = paint("#D8294F");
-  const stem = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.2), tMat);
-  stem.position.z = 0.1;
-  tongue.add(stem);
+  const reach = new THREE.Group();
+  const flutter = new THREE.Group();
+  const tMat = paint("#D8294F", undefined, { roughness: 0.3 });
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.026, 0.25, 12), tMat);
+  stem.rotation.x = Math.PI / 2;
+  stem.position.z = 0.125;
+  flutter.add(stem);
+  const tips: THREE.Object3D[] = [];
   for (const sd of [-1, 1]) {
-    const fork = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.012, 0.08), tMat);
-    fork.position.set(0.02 * sd, 0, 0.23);
-    fork.rotation.y = 0.45 * sd;
-    tongue.add(fork);
+    const tip = new THREE.Group();
+    tip.position.z = 0.24;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.016, 0.11, 10), tMat);
+    cone.rotation.x = Math.PI / 2;
+    cone.position.z = 0.05;
+    tip.add(cone);
+    tip.rotation.y = 0.32 * sd;
+    tip.userData.side = sd;
+    flutter.add(tip);
+    tips.push(tip);
   }
+  reach.add(flutter);
+  tongue.add(reach);
+  tongue.userData = { reach, flutter, tips };
   tongue.position.set(0, MOUTH + headDip(1), HEAD_FRONT - 0.06);
   tongue.scale.setScalar(0.001);
   group.add(tongue);
@@ -752,12 +788,14 @@ class InkPass {
           texel: { value: new THREE.Vector2() },
           ink: { value: new THREE.Color(PAL.ink) },
           depthScale: { value: 1 },
+          weight: { value: 1 },
         },
         vertexShader: /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
         fragmentShader: /* glsl */ `
           varying vec2 vUv;
           uniform sampler2D tColor, tNormal, tDepth;
           uniform vec2 texel; uniform vec3 ink; uniform float depthScale;
+          uniform float weight; // 1 when the board is big on screen, down to 0 when it's small
           float D(vec2 o){ return texture2D(tDepth, vUv + o * texel).x; }
           vec3 neutral(vec3 color){
             const float start = 0.8 - 0.04;
@@ -792,7 +830,9 @@ class InkPass {
             vec3 c = col.rgb;
             if (d < 0.9999) c = neutral(c);
             vec3 line = mix(c * 0.1, ink, 0.65);
-            float e = max(de, nEdge * 0.7);
+            // A small board keeps its outline but lightens it, and lets the fine inner lines (tile
+            // bevels, rungs, scales) fade most, so pieces read as shapes instead of dark tangles.
+            float e = max(de * mix(0.85, 1.0, weight), nEdge * 0.7 * mix(0.3, 1.0, weight));
             gl_FragColor = vec4(mix(c, line, e), 1.0);
             #include <colorspace_fragment>
           }`,
@@ -803,13 +843,45 @@ class InkPass {
     this.quadScene.add(this.quad);
   }
 
+  /** Multisampling smooths the drawing's edges; slow phones go without it. */
+  setSamples(n: number) {
+    if (this.color.samples === n) return;
+    this.color.samples = n;
+    this.color.dispose();
+  }
+
+  private size = { W: 1, H: 1, dpr: 1 };
+  private weight = 1;
+
   setSize(w: number, h: number, dpr: number) {
     const W = Math.max(1, Math.floor(w * dpr));
     const H = Math.max(1, Math.floor(h * dpr));
     this.color.setSize(W, H);
     this.normal.setSize(W, H);
+    this.size = { W, H, dpr };
+    this.applyWeight();
+  }
+
+  /**
+   * How big the board is on screen, in CSS pixels per board unit (a square is about one unit).
+   * Lines are drawn a fixed number of pixels wide, so on a small board (a phone, the lobby,
+   * zoomed out) they'd cover far more of each piece. Below about 55 px a square they lighten,
+   * the fine inner lines most, reaching their lightest at about 18 px.
+   */
+  setScale(ppu: number) {
+    const w = THREE.MathUtils.smoothstep(ppu, 18, 55);
+    if (Math.abs(w - this.weight) < 0.01) return;
+    this.weight = w;
+    this.applyWeight();
+  }
+
+  private applyWeight() {
+    const { W, H, dpr } = this.size;
+    const u = this.quad.material.uniforms;
+    u.weight.value = this.weight;
+    // Width stays put: thinner sampling also weakens the edge detection, and the outline goes.
     const thick = Math.max(1, dpr * 0.85);
-    this.quad.material.uniforms.texel.value.set(thick / W, thick / H);
+    u.texel.value.set(thick / W, thick / H);
   }
 
   render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.OrthographicCamera) {
@@ -965,13 +1037,18 @@ export class BoardScene {
   private ladders = new Map<number, LadderRig>();
   private snakes = new Map<number, SnakeRig>();
   private flickTimer = 0;
+  private lost = false;
+  /** Called when the browser takes the graphics context away (the board can't draw). */
+  onContextLost?: () => void;
+  /** Called when the browser gives the graphics context back. */
+  onContextRestored?: () => void;
   private ground: Footprint[] = [];
   private die!: THREE.Mesh;
   private marker: THREE.Mesh;
   private activeIndex = -1;
   private dust: THREE.Mesh[] = [];
   private confetti!: THREE.InstancedMesh;
-  private confettiState: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; w: THREE.Vector3 }[] = [];
+  private confettiState: { p: THREE.Vector3; v: THREE.Vector3; r: THREE.Euler; w: THREE.Vector3; live: boolean }[] = [];
   private confettiUntil = 0;
   private theme: Theme = THEMES[0];
   private board: BoardLayout | null = null;
@@ -1035,6 +1112,19 @@ export class BoardScene {
     this.overlay.className = "scene-overlay";
     host.appendChild(this.overlay);
 
+    // Phones drop the graphics context when memory runs short or the app goes to the background.
+    // Hold off drawing until it's back, and tell the page so it can explain and recover.
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      this.lost = true;
+      this.onContextLost?.();
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.lost = false;
+      this.onContextRestored?.();
+    });
+
     this.reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (this.reduced) this.speed = 0.3;
 
@@ -1058,6 +1148,7 @@ export class BoardScene {
     this.marker.visible = false;
     this.scene.add(this.marker);
 
+    this.applyQuality();
     this.bindInput();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -1174,24 +1265,28 @@ export class BoardScene {
     label.rotation.x = -Math.PI / 2;
     label.position.set(-3.0, 0.004, START_Z);
 
-    // Finish flag on 100.
+    // Finish flag on 100: a gold base and knob on a white pole, and a checked flag made as a thin
+    // slab of cloth (not a single sheet), so it is solid and properly lit from behind too.
     const flag = new THREE.Group();
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.25, 16), paint("#ffffff", undefined, { roughness: 0.3 }));
-    pole.position.y = 0.62;
-    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.4, 6, 1), this.mat.flag);
-    this.mat.flag.side = THREE.DoubleSide;
-    // a little ripple baked into the cloth
-    const cp = cloth.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < cp.count; i++) cp.setZ(i, Math.sin((cp.getX(i) + 0.31) * 9) * 0.04);
-    cloth.geometry.computeVertexNormals();
+    const goldPaint = paint(PAL.gold, undefined, { roughness: 0.3, metalness: 0.15 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.07, 24), goldPaint);
+    base.position.y = 0.035;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 1.24, 16), paint("#ffffff", undefined, { roughness: 0.3 }));
+    pole.position.y = 0.66;
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.062, 20, 14), goldPaint);
+    knob.position.y = 1.31;
+    const cloth = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.4, 0.018, 18, 4, 1), this.mat.flag);
+    this.mat.flag.side = THREE.FrontSide;
+    cloth.userData.rest = Float32Array.from((cloth.geometry.attributes.position as THREE.BufferAttribute).array);
     cloth.position.set(0.31, 1.03, 0);
-    flag.add(pole, cloth);
+    flag.add(base, pole, knob, cloth);
     flag.traverse((o) => (o.castShadow = true));
     const f = sqPos(100);
     flag.position.set(f.x - 0.32, 0, f.z - 0.32);
     flag.rotation.y = -Math.PI / 5;
     this.flag = flag;
     this.flagCloth = cloth;
+    this.waveFlag(0, 0.04);
 
     this.scene.add(plinth, frame, this.tiles, sheet, pad, well, label, flag);
   }
@@ -1286,14 +1381,14 @@ export class BoardScene {
       this.dust.push(ring);
       this.scene.add(ring);
     }
-    const COUNT = 180;
+    const COUNT = 300;
     this.confetti = fxOnly(
       new THREE.InstancedMesh(new THREE.PlaneGeometry(0.1, 0.17), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), COUNT),
     );
     this.confetti.visible = false;
     this.confetti.frustumCulled = false;
     for (let i = 0; i < COUNT; i++) {
-      this.confettiState.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3() });
+      this.confettiState.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), r: new THREE.Euler(), w: new THREE.Vector3(), live: false });
       this.confetti.setColorAt(i, new THREE.Color("#ffffff"));
     }
     this.scene.add(this.confetti);
@@ -1952,6 +2047,7 @@ export class BoardScene {
       d.visible = true;
       (d.material as THREE.MeshBasicMaterial).opacity = 0;
     }
+    this.ink.setScale(this.ppuBase * this.zoom);
     this.ink.render(this.renderer, this.scene, this.camera);
     for (const d of rings) d.visible = false;
     this.scene.traverse((o) => {
@@ -2049,8 +2145,17 @@ export class BoardScene {
     tick();
   }
 
-  /** Floating text over a square: "+21", "SIX!". Lives in a DOM layer over the canvas. */
-  callout(text: string, square: number, tone: "good" | "bad" | "gold" | "info" = "info", sub?: string) {
+  /**
+   * A pop-up over a square for what just happened: a big word ("Ladder!", "Six!") on a sticker in
+   * the moment's colour, an optional detail under it ("+21", "Roll again"), and a burst of sparks
+   * for the good ones. Lives in a DOM layer over the canvas.
+   */
+  callout(
+    title: string,
+    square: number,
+    tone: "good" | "bad" | "gold" | "info" = "info",
+    { detail, big = false }: { detail?: string; big?: boolean } = {},
+  ) {
     const at = square > 0 ? sqPos(square) : startPos(1);
     at.y += 1.1;
     this.updateCamera();
@@ -2058,13 +2163,29 @@ export class BoardScene {
     const W = this.host.clientWidth;
     const H = this.host.clientHeight;
     const el = document.createElement("div");
-    el.className = `callout callout-${tone}`;
-    el.style.left = `${((at.x + 1) / 2) * W}px`;
-    el.style.top = `${((1 - at.y) / 2) * H}px`;
-    el.innerHTML = `<b></b>${sub ? "<small></small>" : ""}`;
-    el.querySelector("b")!.textContent = text;
-    if (sub) el.querySelector("small")!.textContent = sub;
-    el.addEventListener("animationend", () => el.remove());
+    el.className = `callout callout-${tone}${big ? " is-big" : ""}`;
+    el.style.setProperty("--tilt", `${(Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3)}deg`);
+    // Kept inside the board area, so a pop-up over a square near an edge isn't cut off.
+    // (the frame is the part of the canvas not covered by the bars and panels).
+    const f = this.frameRect.w > 1 ? this.frameRect : { x: 0, y: 0, w: W, h: H };
+    const edge = Math.min(big ? 120 : 90, f.w / 2);
+    const x = Math.min(f.x + f.w - edge, Math.max(f.x + edge, ((at.x + 1) / 2) * W));
+    const y = Math.min(f.y + f.h - 10, Math.max(f.y + (big ? 96 : 76), ((1 - at.y) / 2) * H));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    const sparks = tone === "good" || tone === "gold" ? (big ? 14 : 10) : 0;
+    el.innerHTML =
+      (sparks ? `<span class="burst" aria-hidden="true">${"<i></i>".repeat(sparks)}</span>` : "") +
+      `<span class="callout-in"><b></b>${detail ? "<em></em>" : ""}</span>`;
+    el.querySelectorAll<HTMLElement>(".burst i").forEach((s, k) => {
+      s.style.setProperty("--a", `${(360 / sparks) * k + Math.random() * 18}deg`);
+      s.style.setProperty("--r", `${(big ? 70 : 52) + Math.random() * 26}px`);
+      s.style.setProperty("--d", `${Math.round(Math.random() * 90)}ms`);
+    });
+    el.querySelector("b")!.textContent = title;
+    if (detail) el.querySelector("em")!.textContent = detail;
+    // Removed on a timer, not on animationend: with reduced motion there is no animation to end.
+    window.setTimeout(() => el.remove(), big ? 2100 : 1600);
     this.overlay.appendChild(el);
   }
 
@@ -2197,6 +2318,10 @@ export class BoardScene {
     // The head lies on the board with the pawn standing on it. The skull lifts open while the
     // lower jaw stays down on the board, the tongue flicks out, the pawn is tossed up a little.
     s.busy = true;
+    // A bite can cut a flick short: put the tongue back to full length and still.
+    const parts = s.tongue.userData as { reach: THREE.Object3D; flutter: THREE.Object3D };
+    parts.reach.scale.z = 1;
+    parts.flutter.rotation.x = 0;
     const pitch = new THREE.Quaternion();
     const y0 = tok.position.y;
     const strike = (t: number) => {
@@ -2216,29 +2341,76 @@ export class BoardScene {
   }
 
   /**
-   * Every so often the snakes come alive: one after another along the board, each lifts its head
-   * a touch and flicks its tongue out twice, the way a real snake tastes the air.
+   * Every so often a few snakes come alive: three or four picked at random, each at its own
+   * moment, lift their heads a touch and flick their tongues out twice, the way a real snake
+   * tastes the air.
    */
   private flickTongues() {
     if (this.disposed || this.reduced || this.introRun || document.hidden) return;
-    const pitch = new THREE.Quaternion();
-    [...this.snakes.values()].forEach((s, i) => {
-      this.wait(i * 160).then(() => {
+    const all = [...this.snakes.values()];
+    for (let i = all.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [all[i], all[j]] = [all[j], all[i]];
+    }
+    all.slice(0, 3 + Math.round(Math.random())).forEach((s, i) => {
+      this.wait(Math.random() * 3000).then(() => {
         if (s.busy || this.disposed) return;
-        this.tween(900, linear, (t) => {
-          if (s.busy) return;
-          const lift = Math.sin(Math.PI * t); // head up and back down over the whole flick
-          const flick = Math.abs(Math.sin(Math.PI * 2 * Math.min(1, t * 1.25))); // two flicks
-          s.head.quaternion.copy(s.restQuat).multiply(pitch.setFromAxisAngle(AXIS_X, -0.14 * lift));
-          s.jaw.rotation.x = 0.06 * lift;
-          s.tongue.scale.setScalar(Math.max(0.001, flick));
-        }).then(() => {
-          if (s.busy) return;
-          s.head.quaternion.copy(s.restQuat);
-          s.jaw.rotation.x = 0;
-          s.tongue.scale.setScalar(0.001);
-        });
+        // One hiss a round is enough: more would turn into noise.
+        if (i === 0) window.setTimeout(() => this.onFlick?.(), FLICK_OUT[0] * 1000);
+        this.tasteAir(s);
       });
+    });
+  }
+
+  /** Called when a snake starts flicking its tongue, for the hiss. */
+  onFlick?: () => void;
+
+  /**
+   * How a snake tastes the air: it raises its head and turns it a little to one side, then the
+   * tongue darts out, flutters up and down with its fork spread, and snaps back, twice, the
+   * second time a touch longer. Then the head settles.
+   */
+  private tasteAir(s: SnakeRig) {
+    const { reach, flutter, tips } = s.tongue.userData as { reach: THREE.Object3D; flutter: THREE.Object3D; tips: THREE.Object3D[] };
+    const pitch = new THREE.Quaternion();
+    const yaw = new THREE.Quaternion();
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const DUR = 1.3;
+    const reset = () => {
+      s.head.quaternion.copy(s.restQuat);
+      s.jaw.rotation.x = 0;
+      s.tongue.scale.setScalar(0.001);
+      reach.scale.z = 1;
+      flutter.rotation.x = 0;
+    };
+    return this.tween(DUR * 1000, linear, (t) => {
+      if (s.busy) return;
+      const sec = t * DUR;
+      // Head: up and turned over the first fifth, held, then down over the last fifth.
+      const hold = Math.min(easeOut(clamp01(sec / 0.22)), easeInOut(clamp01((DUR - sec) / 0.28)));
+      s.head.quaternion
+        .copy(s.restQuat)
+        .multiply(yaw.setFromAxisAngle(AXIS_Y, 0.16 * side * hold))
+        .multiply(pitch.setFromAxisAngle(AXIS_X, -0.16 * hold));
+      s.jaw.rotation.x = 0.05 * hold;
+      // Tongue: how far out it is, from each flick's window.
+      let out = 0;
+      for (let k = 0; k < FLICK_OUT.length; k += 2) {
+        const a = FLICK_OUT[k];
+        const b = FLICK_OUT[k + 1];
+        if (sec <= a || sec >= b) continue;
+        const shoot = easeOut(clamp01((sec - a) / 0.07)) * (1 + 0.12 * Math.sin(Math.PI * clamp01((sec - a) / 0.14)));
+        const back = clamp01((b - sec) / 0.08);
+        out = Math.min(shoot, back);
+      }
+      s.tongue.scale.setScalar(out > 0.001 ? 1 : 0.001);
+      reach.scale.z = Math.max(0.001, out);
+      // While out it quivers up and down quickly, and the fork opens and closes with it.
+      const q = Math.sin(sec * Math.PI * 2 * 13);
+      flutter.rotation.x = 0.32 * q * out;
+      for (const tip of tips) tip.rotation.y = (0.24 + 0.16 * Math.abs(q)) * (tip.userData.side as number);
+    }).then(() => {
+      if (!s.busy) reset();
     });
   }
 
@@ -2251,12 +2423,60 @@ export class BoardScene {
     });
   }
 
+  /**
+   * Ripples the flag: a wave that runs out from the pole, growing towards the free edge.
+   * `phase` moves the wave along; the cloth keeps its thickness.
+   */
+  private waveFlag(phase: number, amp: number) {
+    const pos = this.flagCloth.geometry.attributes.position as THREE.BufferAttribute;
+    const rest = this.flagCloth.userData.rest as Float32Array;
+    for (let i = 0; i < pos.count; i++) {
+      const x = rest[i * 3] + 0.31; // 0 at the pole, 0.62 at the free edge
+      const y = rest[i * 3 + 1];
+      const reach = 0.35 + 0.65 * (x / 0.62);
+      pos.setZ(i, rest[i * 3 + 2] + Math.sin(x * 9 - phase + y * 1.5) * amp * reach);
+    }
+    pos.needsUpdate = true;
+    this.flagCloth.geometry.computeVertexNormals();
+  }
+
+  /** A wave of gold that runs across the board from square 100 and fades away. */
+  private goldWave(ms: number) {
+    const gold = new THREE.Color(PAL.gold);
+    const base = Array.from({ length: 100 }, (_, k) => this.shownTile(k + 1, new THREE.Color()));
+    const top = squareToCell(100);
+    const dist = base.map((_, k) => {
+      const { row, col } = squareToCell(k + 1);
+      return Math.hypot(row - top.row, col - top.col) / Math.hypot(9, 9);
+    });
+    const c = new THREE.Color();
+    return this.tween(ms, linear, (t) => {
+      const front = t * 1.5;
+      for (let k = 0; k < 100; k++) {
+        const d = front - dist[k];
+        const glow = d > 0 && d < 0.45 ? Math.sin((d / 0.45) * Math.PI) * 0.7 : 0;
+        this.tiles.setColorAt(k, c.copy(base[k]).lerp(gold, glow));
+      }
+      this.tiles.instanceColor!.needsUpdate = true;
+    });
+  }
+
   async celebrate(i: number) {
     const tok = this.tokens[i];
     if (!tok) return;
     const rig = tok.userData.rig as THREE.Group;
     this.marker.visible = false;
-    this.burstConfetti(tok.position.clone().setY(0.6), this.players.map((p) => p.color));
+    const colors = this.players.map((p) => p.color);
+    this.burstConfetti(tok.position.clone().setY(0.6), colors, 0, 140);
+    if (!this.reduced) {
+      // Two more bursts from the far corners of the board, a moment later, like fireworks.
+      window.setTimeout(() => this.burstConfetti(sqPos(91).setY(0.4), colors, 140, 220), 380);
+      window.setTimeout(() => this.burstConfetti(sqPos(10).setY(0.4), colors, 220, 300), 640);
+      this.goldWave(1500);
+      this.tween(2600, linear, (t) => this.waveFlag(t * Math.PI * 10, 0.04 + 0.05 * Math.sin(Math.PI * t))).then(() =>
+        this.waveFlag(0, 0.04)
+      );
+    }
     for (let k = 0; k < 2; k++) {
       await this.tween(620, linear, (t) => {
         rig.position.y = Math.sin(Math.PI * t) * 1.1;
@@ -2308,10 +2528,15 @@ export class BoardScene {
     }).then(() => (ring.visible = false));
   }
 
-  private burstConfetti(origin: THREE.Vector3, colors: string[]) {
+  /** Throws confetti pieces `from`..`to` (all of them by default) up from `origin`. */
+  private burstConfetti(origin: THREE.Vector3, colors: string[], from = 0, to = this.confettiState.length) {
+    if (this.disposed) return;
     const palette = [...colors, PAL.gold, "#ffffff", PAL.ink];
     const c = new THREE.Color();
-    this.confettiState.forEach((s, i) => {
+    if (!this.confetti.visible) this.confettiState.forEach((s) => (s.live = false));
+    this.confettiState.slice(from, to).forEach((s, j) => {
+      const i = from + j;
+      s.live = true;
       s.p.copy(origin);
       const a = Math.random() * Math.PI * 2;
       const sp = 1.2 + Math.random() * 2.6;
@@ -2322,7 +2547,7 @@ export class BoardScene {
     });
     this.confetti.instanceColor!.needsUpdate = true;
     this.confetti.visible = true;
-    this.confettiUntil = performance.now() + 3200;
+    this.confettiUntil = Math.max(this.confettiUntil, performance.now() + 3200);
     this.requestRender();
   }
 
@@ -2335,7 +2560,13 @@ export class BoardScene {
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const one = new THREE.Vector3(1, 1, 1);
+    const none = new THREE.Vector3(0, 0, 0);
     this.confettiState.forEach((s, i) => {
+      if (!s.live) {
+        m.compose(s.p, q.identity(), none);
+        this.confetti.setMatrixAt(i, m);
+        return;
+      }
       s.v.y -= 9 * dt;
       s.v.multiplyScalar(1 - 1.4 * dt);
       s.p.addScaledVector(s.v, dt);
@@ -2692,11 +2923,61 @@ export class BoardScene {
 
   // ================================================================ loop
 
+  // ---------------------------------------------------------------- quality
+  //
+  // The look costs three passes a frame (outlines need a normals pass), a sharp shadow map and,
+  // on phones, two or three pixels for every CSS pixel. A slow phone steps down a level by itself
+  // once the board visibly struggles while moving, and remembers it for next time:
+  //   0: full    1: fewer pixels, softer shadow map    2: one pixel per pixel, no multisampling
+  private quality = initialQuality();
+  private animating = false;
+  private pace = { n: 0, sum: 0, until: 0 };
+
+  private watchPace(ms: number, now: number) {
+    // Only phones and tablets step down, and only while the game is on screen and in use: a
+    // computer, or a page in a background tab or pane, runs slowly for reasons of its own, and
+    // must never lose its sharpness for it. Stalls (the first frame after a pause) don't count.
+    if (!TOUCH || document.visibilityState !== "visible" || !document.hasFocus()) return;
+    if (ms <= 0 || ms > 120 || this.quality >= 2 || now < this.pace.until) return;
+    this.pace.n++;
+    this.pace.sum += ms;
+    if (this.pace.n < 90) return;
+    const avg = this.pace.sum / this.pace.n;
+    this.pace.n = this.pace.sum = 0;
+    if (avg > 26) {
+      // Below about 38 frames a second: go a level lighter, then give it a few seconds to settle.
+      this.setQuality(this.quality + 1);
+      this.pace.until = now + 3000;
+    }
+  }
+
+  private setQuality(q: number) {
+    this.quality = Math.max(0, Math.min(2, q));
+    try {
+      localStorage.setItem(QUALITY_KEY, String(this.quality));
+    } catch {
+      /* not saved; it will step down again next time */
+    }
+    this.applyQuality();
+    this.resize();
+  }
+
+  private applyQuality() {
+    const size = this.quality === 0 ? 2048 : 1024;
+    const sh = this.sun.shadow;
+    if (sh.mapSize.x !== size) {
+      sh.mapSize.set(size, size);
+      sh.map?.dispose();
+      sh.map = null;
+    }
+    this.ink.setSamples(this.quality >= 2 ? 0 : 4);
+  }
+
   private resize() {
     const w = this.host.clientWidth;
     const h = this.host.clientHeight;
     if (!w || !h) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = Math.min(window.devicePixelRatio || 1, [2, 1.5, 1][this.quality]);
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
     this.ink.setSize(w, h, this.dpr);
@@ -2744,9 +3025,11 @@ export class BoardScene {
 
   private frame = (now: number) => {
     this.queued = false;
-    if (this.disposed) return;
-    const dt = Math.min(0.05, Math.max(0, (now - (this.last || now)) / 1000));
+    if (this.disposed || this.lost) return;
+    const raw = now - (this.last || now);
+    const dt = Math.min(0.05, Math.max(0, raw / 1000));
     this.last = now;
+    if (this.animating) this.watchPace(raw, now);
 
     if (this.tweens.length) {
       const done: Tween[] = [];
@@ -2812,8 +3095,10 @@ export class BoardScene {
     }
 
     this.updateCamera();
+    this.ink.setScale(this.ppuBase * this.zoom);
     this.ink.render(this.renderer, this.scene, this.camera);
     freeRetired();
+    this.animating = alive;
     if (alive) this.requestRender();
   };
 

@@ -3,6 +3,7 @@ import { isMuted, onMuteChange, setMuted, sfx } from "../audio/sfx.ts";
 import { count, hush, isVoiceOn, onVoiceChange, say as speak, setVoiceOn, voiceSupported } from "../audio/voice.ts";
 import type { Mark } from "../game/players.ts";
 import { applyResult, newGame, resolveRoll, rollDie, standings, type GameState, type MoveResult } from "../game/rules.ts";
+import { clearGame, saveGame, type SavedGame } from "../game/save.ts";
 import { boardOf, toPlayers, type Setup } from "../game/setup.ts";
 import { getTheme } from "../game/themes.ts";
 import { awards, type Feats } from "../game/awards.ts";
@@ -70,32 +71,42 @@ interface LogEntry {
   tag: Tag;
 }
 
-export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup; onExit: () => void }) {
+export type SavedRun = SavedGame<LogEntry>;
+
+export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setup: Setup; resume?: SavedRun | null; onExit: () => void }) {
   const slot = useRef<HTMLDivElement>(null);
   useBoardSlot(scene, slot);
   const fresh = () => newGame(toPlayers(setup), boardOf(setup), setup.rules);
 
-  const [state, setState] = useState<GameState>(fresh);
+  const [state, setState] = useState<GameState>(() => resume?.state ?? fresh());
   const stateRef = useRef(state);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const gameId = useRef(0);
   const cpuTimer = useRef<number | undefined>(undefined);
   const [status, setStatus] = useState<Status>({ who: 0, text: "", tone: "info" });
-  const [lastRoll, setLastRoll] = useState<number | null>(null);
+  const [lastRoll, setLastRoll] = useState<number | null>(resume?.lastRoll ?? null);
   const [view, setViewState] = useState<ViewMode>(() => (localStorage.getItem(VIEW_KEY) === "top" ? "top" : "iso"));
   const [muted, setMutedState] = useState(isMuted());
   const [voiceOn, setVoiceState] = useState(isVoiceOn());
-  const [log, setLog] = useState<LogEntry[]>([]);
+  const [log, setLog] = useState<LogEntry[]>(resume?.log ?? []);
   const [showWin, setShowWin] = useState(false);
   const [confirm, setConfirm] = useState<null | "restart" | "exit">(null);
   const [holding, setHolding] = useState(false);
   /** The board is laying itself out (tiles, ladders, snakes, pawns); turns wait until it's done. */
   const [setting, setSetting] = useState(true);
   const holdTimer = useRef<number | null>(null);
-  const logId = useRef(0);
+  const logId = useRef(Math.max(0, ...(resume?.log ?? []).map((e) => e.id)));
   /** Biggest single climb and fall per player, for the end-of-game awards. */
-  const feats = useRef(state.players.map(() => ({ climb: 0, fall: 0 })));
+  const feats = useRef(resume?.feats ?? state.players.map(() => ({ climb: 0, fall: 0 })));
+
+  // Keep the game on this device after every turn, so a reload picks it up where it was. A game
+  // that hasn't started, or has been won, has nothing worth keeping.
+  useEffect(() => {
+    if (state.winner === null && state.stats.some((x) => x.rolls > 0)) {
+      saveGame({ setup, state, log, feats: feats.current, lastRoll });
+    } else clearGame();
+  }, [state, log, lastRoll, setup]);
   const theme = getTheme(setup.themeId);
   const humans = state.players.filter((p) => p.kind === "human").length;
 
@@ -154,7 +165,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
           s.turn,
           shared
             ? says(p.name, "Your turn! Hold to shake", `${p.name}'s turn, pass the device`)
-            : says(p.name, "Your roll! Hold to shake", `${p.name}, your roll!`),
+            : says(p.name, "Your turn! Hold to shake", `${p.name}, your turn!`),
         );
         if (s.players.filter((x) => x.kind === "human").length > 1 || s.stats.some((st) => st.rolls > 0)) sfx.turn();
       }
@@ -195,7 +206,9 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       const text =
         r.outcome === "need-six" ? `${value}. Need a 6 to start` : r.outcome === "overshoot" ? `${value}. Need exactly ${100 - r.from}` : "Three 6s. Turn lost";
       say(who, text, "warn");
-      scene.callout(String(value), r.from, "info", r.outcome === "need-six" ? "Need a 6" : r.outcome === "overshoot" ? "Too far" : "Three 6s");
+      scene.callout(r.outcome === "need-six" ? "Need a 6" : r.outcome === "overshoot" ? "Too far!" : "Three 6s!", r.from, "info", {
+        detail: r.outcome === "forfeit" ? "Turn over" : `Rolled ${value}`,
+      });
       pushLog({ player: who, roll: value, from: r.from, to: r.from, tag: "blocked" });
       sfx.blocked();
       await scene.nudge(who);
@@ -221,12 +234,17 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
           sfx.bite();
           sfx.snake();
           scene.shake(1);
-          scene.callout(`−${r.landed - r.final}`, r.landed, "bad", "Snake!");
+          const fall = r.landed - r.final;
+          scene.callout(fall >= 40 ? "Ouch!" : fall >= 20 ? "Big bite!" : "Snake!", r.landed, "bad", { detail: `−${fall}` });
         },
         onJumpEnd: (kind) => {
           if (kind !== "ladder") return;
           sfx.ladderTop();
-          scene.callout(`+${r.final - r.landed}`, r.final, "good", "Ladder!");
+          const climb = r.final - r.landed;
+          scene.callout(climb >= 40 ? "Mega climb!" : climb >= 20 ? "Big climb!" : "Ladder!", r.final, "good", {
+            detail: `+${climb}`,
+            big: climb >= 40,
+          });
         },
       });
       if (!alive()) return;
@@ -246,7 +264,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
     if (r.won) {
       const humans = next.players.filter((x) => x.kind === "human").length;
       say(who, says(p.name, "You win!", `${p.name} wins!`), "good");
-      scene.callout("Winner!", 100, "gold");
+      scene.callout("Winner!", 100, "gold", { detail: p.name, big: true });
       speak(says(p.name, "You win!", `${p.name} wins!`), { interrupt: true, rate: 1.05, pitch: 1.15 });
       if (p.kind === "human" || humans === 0) sfx.win();
       else sfx.lose();
@@ -263,8 +281,12 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       if (!alive()) return;
     }
     if (r.extraTurn && r.outcome === "moved") {
-      say(who, "Six! Roll again", "good");
-      scene.callout("6!", r.final, "gold", "Roll again");
+      const double = next.sixStreak === 2;
+      say(who, double ? "Double six! Roll again" : "Six! Roll again", "good");
+      scene.callout(double ? "Double six!" : "Six!", r.final, "gold", {
+        detail: double && next.rules.tripleSixForfeit ? "One more 6 ends your turn" : "Roll again",
+        big: double,
+      });
       await sleep(650);
       if (!alive()) return;
     }
@@ -283,7 +305,12 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
     scene.resetView(true); // swing the table round so Start faces the players
     scene.setBoard(s.board);
     scene.setPlayers(s.players, s.positions);
-    say(0, "Setting up the board…");
+    say(s.turn, resume ? "Welcome back! Picking up where you left off…" : "Setting up the board…");
+    // The snakes flick every 10 s; the hiss only joins every third round, and never over a move.
+    let flicks = 0;
+    scene.onFlick = () => {
+      if (++flicks % 3 === 0 && !busyRef.current) sfx.tongue();
+    };
     const id = gameId.current;
     scene
       .intro({
@@ -301,6 +328,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
       });
     return () => {
       gameId.current++;
+      scene.onFlick = undefined;
       scene.skipIntro();
       window.clearTimeout(cpuTimer.current);
       if (holdTimer.current !== null) window.clearInterval(holdTimer.current);
@@ -488,7 +516,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
             <Pawn color={p.color} mark={p.mark as Mark} size={19} />
           </span>
           <span className="mini-name">{p.name}</span>
-          <b>{state.positions[i] === 0 ? "–" : state.positions[i]}</b>
+          <b>{state.positions[i] === 0 ? "—" : state.positions[i]}</b>
         </span>
       ))}
     </span>
@@ -512,7 +540,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
                 </span>
                 <span className="racer-sq">{pos === 0 ? "—" : pos}</span>
               </div>
-              <div className="track" aria-label={`Square ${pos} of 100`}>
+              <div className="track" aria-label={pos === 0 ? "Not on the board yet" : `Square ${pos} of 100`}>
                 {Array.from({ length: 10 }, (_, k) => (
                   <i key={k} className={pos >= (k + 1) * 10 ? "full" : pos > k * 10 ? "part" : ""} />
                 ))}
@@ -607,11 +635,11 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
             <b>{turnNo}</b>
           </span>
           <span className="stat">
-            <small>Board</small>
+            <small>Look</small>
             <b>{theme.name}</b>
           </span>
           <span className="stat">
-            <small>Level</small>
+            <small>Snakes</small>
             <b>{state.board.name}</b>
           </span>
           <span className="stat">
@@ -739,7 +767,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
             <p>
               {confirm === "restart"
                 ? "Everyone goes back to Start. This game's moves are lost."
-                : "You'll go back to the menu. This game's progress is lost."}
+                : "You'll go back to the menu. This game ends and won't be saved."}
             </p>
             <div className="win-actions">
               <button type="button" className="btn btn-secondary btn-lg" onClick={() => setConfirm(null)} autoFocus>
@@ -768,22 +796,43 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
 function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats: Feats[]; onRematch: () => void; onMenu: () => void }) {
   const w = state.players[state.winner!];
   const order = standings(state);
-  const rolls = state.stats.reduce((a, s) => a + s.rolls, 0);
+  const st = state.stats[state.winner!];
   const won = awards(state, feats);
   return (
-    <div className="win-scrim">
-      <div className="box win" role="dialog" aria-modal="true" aria-labelledby="win-h" style={{ ["--c" as string]: w.color }}>
-        <Pawn color={w.color} mark={w.mark as Mark} size={64} />
+    <div className="win-scrim is-win" style={{ ["--c" as string]: w.color }}>
+      <Confetti colors={state.players.map((p) => p.color)} />
+      <div className="box win" role="dialog" aria-modal="true" aria-labelledby="win-h">
+        <div className="win-hero" aria-hidden>
+          <span className="win-rays" />
+          <svg className="win-crown" viewBox="0 0 40 26">
+            <path d="M3 22 L5 6 L13 14 L20 3 L27 14 L35 6 L37 22 Z" />
+            <rect x="3" y="21" width="34" height="4" rx="2" />
+          </svg>
+          <span className="win-pawn">
+            <Pawn color={w.color} mark={w.mark as Mark} size={72} />
+          </span>
+        </div>
         <h2 id="win-h">{says(w.name, "You win!", `${w.name} wins!`)}</h2>
-        <p>
-          {rolls} rolls · {state.stats[state.winner!].ladders} ladders · {state.stats[state.winner!].snakes} snakes
-        </p>
+        <dl className="win-stats">
+          <div>
+            <dt>{st.rolls === 1 ? "roll" : "rolls"}</dt>
+            <dd>{st.rolls}</dd>
+          </div>
+          <div>
+            <dt>{st.ladders === 1 ? "ladder" : "ladders"}</dt>
+            <dd>{st.ladders}</dd>
+          </div>
+          <div>
+            <dt>{st.snakes === 1 ? "snake" : "snakes"}</dt>
+            <dd>{st.snakes}</dd>
+          </div>
+        </dl>
         <ol className="podium">
           {order.map((i, rank) => {
             const p = state.players[i];
             return (
-              <li key={i}>
-                <span className="rank">{rank + 1}</span>
+              <li key={i} style={{ animationDelay: `${450 + rank * 90}ms` }}>
+                <span className={`rank rank-${rank + 1}`}>{rank + 1}</span>
                 <Pawn color={p.color} mark={p.mark as Mark} size={22} />
                 <span className="pname">{p.name}</span>
                 <span className="psq">{state.positions[i]}</span>
@@ -793,10 +842,10 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
         </ol>
         {won.length > 0 && (
           <ul className="awards">
-            {won.map((a) => {
+            {won.map((a, k) => {
               const p = state.players[a.who];
               return (
-                <li key={a.title} style={{ ["--c" as string]: p.color }}>
+                <li key={a.title} style={{ ["--c" as string]: p.color, animationDelay: `${700 + k * 90}ms` }}>
                   <Pawn color={p.color} mark={p.mark as Mark} size={20} />
                   <div>
                     <strong>{a.title}</strong>
@@ -818,6 +867,39 @@ function WinCard({ state, feats, onRematch, onMenu }: { state: GameState; feats:
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Paper confetti that rains down behind the win card once. */
+function Confetti({ colors }: { colors: string[] }) {
+  const [bits] = useState(() =>
+    Array.from({ length: 46 }, (_, k) => ({
+      left: Math.random() * 100,
+      delay: Math.random() * 1400,
+      dur: 2200 + Math.random() * 1600,
+      drift: (Math.random() - 0.5) * 120,
+      spin: (Math.random() < 0.5 ? -1 : 1) * (360 + Math.random() * 540),
+      color: [...colors, "#f3b419", "#ffffff"][k % (colors.length + 2)],
+      round: k % 5 === 0,
+    }))
+  );
+  return (
+    <div className="rain" aria-hidden>
+      {bits.map((b, k) => (
+        <i
+          key={k}
+          className={b.round ? "is-round" : undefined}
+          style={{
+            left: `${b.left}%`,
+            background: b.color,
+            animationDelay: `${b.delay}ms`,
+            animationDuration: `${b.dur}ms`,
+            ["--drift" as string]: `${b.drift}px`,
+            ["--spin" as string]: `${b.spin}deg`,
+          }}
+        />
+      ))}
     </div>
   );
 }

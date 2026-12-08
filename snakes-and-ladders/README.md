@@ -22,7 +22,7 @@ deno test --allow-import src/game
 ## What's in it
 
 - **3D table** (three.js): the same isometric side view as the chess game, drawn as a toy with soft outlines (an edge-detect post pass that shades each line from the colour it edges, with creases fainter than silhouettes) and toon shading. Drag to spin it all the way round, with inertia. Drag up and down to tilt, scroll to zoom, double-click to reset. A flat top-down view is one key away.
-- **3D pieces**: ladders are arched rails with real rungs. Snakes lie flat on the board and never cross each other: each curves only as much as its neighbours leave room for. The head grows out of the neck (domed skull, crown mark in the board's pattern, pale lip, a smile line, eyes under a brow, a lower jaw that opens to a pink mouth) and sits on its own square, which is framed in that snake's colour so it's clear where the bite is. Pawns hop square by square with squash and stretch, step up onto any snake they land on, climb ladders rung by rung, and slide down the snake's back after it snaps.
+- **3D pieces**: ladders are arched rails with real rungs. Snakes lie flat on the board and never cross each other: each curves only as much as its neighbours leave room for. The head is a low, spade-shaped wedge that flares out of a slim neck (wide cheeks, crown mark in the board's pattern, pale lip, a smile line, eyes under a brow, a lower jaw that opens to a pink mouth) and sits on its own square, which is framed in that snake's colour so it's clear where the bite is. Pawns hop square by square with squash and stretch, step up onto any snake they land on, climb ladders rung by rung, and slide down the snake's back after it snaps. Every 20 seconds the snakes lift their heads and flick their tongues.
 - **3D die**: hold Roll (or Space) to shake it in the tray, let go to throw. It bounces into the felt well and settles on the rolled face.
 - **Four boards** (`src/game/themes.ts`): Toybox (wooden ladders), Jungle (bamboo ladders, pythons), Reef (rope ladders, sea snakes), Candy (candy-cane ladders, gummy snakes). Each has its own colours, tile motifs, snake skins and backdrop.
 - **Four levels** (`src/game/boards.ts`): Easy (5 snakes), Normal (9), Hard (11), Snake pit (14). Every layout keeps a full square between any two snakes and keeps snakes off ladder feet; `crowding()` checks this and the tests fail if a layout breaks it.
@@ -35,6 +35,16 @@ deno test --allow-import src/game
 - **Game screen**: race standings on the left, move log on the right, roll dock at the bottom, like the chess layout. Icons are [Lucide](https://lucide.dev) (`lucide-react`), drawn a little heavier to match the ink style; the snake and ladder icons are drawn on the same grid. A player's colour shows in the round chip behind their pawn, and whoever's turn it is gets a light tint of their colour.
 - **Sound**: everything synthesized with Web Audio (`src/audio/sfx.ts`), no audio files: soft wooden taps for each hop, plastic die clacks and rattles, a slide-whistle snake, bells, a brass fanfare, all through a small room reverb and a compressor.
 - **Voiceover** (`src/audio/voice.ts`): the browser's built-in voice counts each square out loud as a pawn hops and calls out ladders, snakes and the winner. It's off by default: switch it on with the voice button in the game's top bar. It stays quiet when sound is muted.
+
+## Ready for anyone's device
+
+- **Saved games**: the game in progress is kept on the device after every turn (`src/game/save.ts`), so a reload, a swipe back or a phone closing the tab picks up where it was. It's cleared when someone wins or the players leave.
+- **No 3D, or the graphics drop out**: a device without WebGL 2 gets a short note instead of a blank page. If the phone pauses the graphics (low memory, switching apps), a notice offers to reload the board, and it reloads by itself once the graphics are back; the saved game makes that seamless.
+- **Loading**: a rolling die shows while the code downloads. The 3D engine and React are split into their own files, which rarely change, so after an update returning players only fetch the small game file again.
+- **Slow phones**: if the board drops below about 38 frames a second while moving, it steps down to a lighter look (fewer pixels, a smaller shadow map, then no multisampling) and remembers that for the device. Devices that report 4 GB of memory or less start a level lighter.
+- **Two tabs**: only one tab plays at a time, so two can't overwrite the same saved game. The newest tab takes over; the other shows a note with a "Play here" button.
+- **Fonts** (Rubik, Bungee) are bundled with the site (`@fontsource`), not loaded from Google.
+- **Link preview**: `index.html` has the title, description and image that WhatsApp, iMessage, Slack and X show for a shared link. The address comes from `SITE_URL` at build time (on Vercel it's picked up by itself). The image, `public/og.png`, is drawn from the real board: with the dev server running, `tools/make-og.sh` renders it again, and the home-screen icon too.
 
 ## Keys
 
