@@ -43,9 +43,13 @@ const linear = (t: number) => t;
 const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
 /** Overshoots a little, then settles: things that pop into place. */
 const backOut = (t: number) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
-const QUALITY_KEY = "gb-snl:quality";
+// A new key, so a level wrongly saved on a computer by the first version is ignored.
+const QUALITY_KEY = "gb-snl:quality-touch";
+/** Phones and tablets: the only devices that ever get the lighter look. */
+const TOUCH = typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
 /** Where to start: what this device settled on last time, else a guess from its memory. */
 function initialQuality() {
+  if (!TOUCH) return 0;
   try {
     const saved = Number(localStorage.getItem(QUALITY_KEY));
     if (saved >= 1 && saved <= 2) return saved;
@@ -2778,7 +2782,10 @@ export class BoardScene {
   private pace = { n: 0, sum: 0, until: 0 };
 
   private watchPace(ms: number, now: number) {
-    // Skip stalls (tab switches, the first frame after a pause): only steady motion counts.
+    // Only phones and tablets step down, and only while the game is on screen and in use: a
+    // computer, or a page in a background tab or pane, runs slowly for reasons of its own, and
+    // must never lose its sharpness for it. Stalls (the first frame after a pause) don't count.
+    if (!TOUCH || document.visibilityState !== "visible" || !document.hasFocus()) return;
     if (ms <= 0 || ms > 120 || this.quality >= 2 || now < this.pace.until) return;
     this.pace.n++;
     this.pace.sum += ms;
