@@ -43,8 +43,21 @@ const linear = (t: number) => t;
 const wobble = (t: number) => Math.sin(t * 20) * Math.exp(-t * 6);
 /** Overshoots a little, then settles: things that pop into place. */
 const backOut = (t: number) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
-/** How often the snakes flick their tongues while nothing else is going on. */
-const FLICK_EVERY = 20_000;
+const QUALITY_KEY = "gb-snl:quality";
+/** Where to start: what this device settled on last time, else a guess from its memory. */
+function initialQuality() {
+  try {
+    const saved = Number(localStorage.getItem(QUALITY_KEY));
+    if (saved >= 1 && saved <= 2) return saved;
+  } catch {
+    /* no storage */
+  }
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return mem !== undefined && mem <= 2 ? 2 : mem !== undefined && mem <= 4 ? 1 : 0;
+}
+
+/** How often a few snakes flick their tongues while nothing else is going on. */
+const FLICK_EVERY = 10_000;
 const sineInOut = (t: number) => 0.5 - 0.5 * Math.cos(Math.PI * t);
 
 const ISO_EL = THREE.MathUtils.degToRad(33);
@@ -803,6 +816,13 @@ class InkPass {
     this.quadScene.add(this.quad);
   }
 
+  /** Multisampling smooths the drawing's edges; slow phones go without it. */
+  setSamples(n: number) {
+    if (this.color.samples === n) return;
+    this.color.samples = n;
+    this.color.dispose();
+  }
+
   setSize(w: number, h: number, dpr: number) {
     const W = Math.max(1, Math.floor(w * dpr));
     const H = Math.max(1, Math.floor(h * dpr));
@@ -965,6 +985,11 @@ export class BoardScene {
   private ladders = new Map<number, LadderRig>();
   private snakes = new Map<number, SnakeRig>();
   private flickTimer = 0;
+  private lost = false;
+  /** Called when the browser takes the graphics context away (the board can't draw). */
+  onContextLost?: () => void;
+  /** Called when the browser gives the graphics context back. */
+  onContextRestored?: () => void;
   private ground: Footprint[] = [];
   private die!: THREE.Mesh;
   private marker: THREE.Mesh;
@@ -1035,6 +1060,19 @@ export class BoardScene {
     this.overlay.className = "scene-overlay";
     host.appendChild(this.overlay);
 
+    // Phones drop the graphics context when memory runs short or the app goes to the background.
+    // Hold off drawing until it's back, and tell the page so it can explain and recover.
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      this.lost = true;
+      this.onContextLost?.();
+    });
+    canvas.addEventListener("webglcontextrestored", () => {
+      this.lost = false;
+      this.onContextRestored?.();
+    });
+
     this.reduced = !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     if (this.reduced) this.speed = 0.3;
 
@@ -1058,6 +1096,7 @@ export class BoardScene {
     this.marker.visible = false;
     this.scene.add(this.marker);
 
+    this.applyQuality();
     this.bindInput();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -2216,14 +2255,20 @@ export class BoardScene {
   }
 
   /**
-   * Every so often the snakes come alive: one after another along the board, each lifts its head
-   * a touch and flicks its tongue out twice, the way a real snake tastes the air.
+   * Every so often a few snakes come alive: three or four picked at random, each at its own
+   * moment, lift their heads a touch and flick their tongues out twice, the way a real snake
+   * tastes the air.
    */
   private flickTongues() {
     if (this.disposed || this.reduced || this.introRun || document.hidden) return;
     const pitch = new THREE.Quaternion();
-    [...this.snakes.values()].forEach((s, i) => {
-      this.wait(i * 160).then(() => {
+    const all = [...this.snakes.values()];
+    for (let i = all.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [all[i], all[j]] = [all[j], all[i]];
+    }
+    all.slice(0, 3 + Math.round(Math.random())).forEach((s) => {
+      this.wait(Math.random() * 3000).then(() => {
         if (s.busy || this.disposed) return;
         this.tween(900, linear, (t) => {
           if (s.busy) return;
@@ -2692,11 +2737,58 @@ export class BoardScene {
 
   // ================================================================ loop
 
+  // ---------------------------------------------------------------- quality
+  //
+  // The look costs three passes a frame (outlines need a normals pass), a sharp shadow map and,
+  // on phones, two or three pixels for every CSS pixel. A slow phone steps down a level by itself
+  // once the board visibly struggles while moving, and remembers it for next time:
+  //   0: full    1: fewer pixels, softer shadow map    2: one pixel per pixel, no multisampling
+  private quality = initialQuality();
+  private animating = false;
+  private pace = { n: 0, sum: 0, until: 0 };
+
+  private watchPace(ms: number, now: number) {
+    // Skip stalls (tab switches, the first frame after a pause): only steady motion counts.
+    if (ms <= 0 || ms > 120 || this.quality >= 2 || now < this.pace.until) return;
+    this.pace.n++;
+    this.pace.sum += ms;
+    if (this.pace.n < 90) return;
+    const avg = this.pace.sum / this.pace.n;
+    this.pace.n = this.pace.sum = 0;
+    if (avg > 26) {
+      // Below about 38 frames a second: go a level lighter, then give it a few seconds to settle.
+      this.setQuality(this.quality + 1);
+      this.pace.until = now + 3000;
+    }
+  }
+
+  private setQuality(q: number) {
+    this.quality = Math.max(0, Math.min(2, q));
+    try {
+      localStorage.setItem(QUALITY_KEY, String(this.quality));
+    } catch {
+      /* not saved; it will step down again next time */
+    }
+    this.applyQuality();
+    this.resize();
+  }
+
+  private applyQuality() {
+    const size = this.quality === 0 ? 2048 : 1024;
+    const sh = this.sun.shadow;
+    if (sh.mapSize.x !== size) {
+      sh.mapSize.set(size, size);
+      sh.map?.dispose();
+      sh.map = null;
+    }
+    this.ink.setSamples(this.quality >= 2 ? 0 : 4);
+  }
+
   private resize() {
     const w = this.host.clientWidth;
     const h = this.host.clientHeight;
     if (!w || !h) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = Math.min(window.devicePixelRatio || 1, [2, 1.5, 1][this.quality]);
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(w, h, false);
     this.ink.setSize(w, h, this.dpr);
@@ -2744,9 +2836,11 @@ export class BoardScene {
 
   private frame = (now: number) => {
     this.queued = false;
-    if (this.disposed) return;
-    const dt = Math.min(0.05, Math.max(0, (now - (this.last || now)) / 1000));
+    if (this.disposed || this.lost) return;
+    const raw = now - (this.last || now);
+    const dt = Math.min(0.05, Math.max(0, raw / 1000));
     this.last = now;
+    if (this.animating) this.watchPace(raw, now);
 
     if (this.tweens.length) {
       const done: Tween[] = [];
@@ -2814,6 +2908,7 @@ export class BoardScene {
     this.updateCamera();
     this.ink.render(this.renderer, this.scene, this.camera);
     freeRetired();
+    this.animating = alive;
     if (alive) this.requestRender();
   };
 

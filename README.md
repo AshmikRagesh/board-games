@@ -22,7 +22,7 @@ With Node: `npm install && npm run dev` inside the game's folder.
 
 ## Working on it
 
-- One change per branch (`git switch -c <short-name>`), merged into `main` when it's done.
+- One change per branch (`git switch -c <short-name>`), opened as a pull request. `main` is protected: a pull request merges once the **Check** workflow (type check, tests, build) passes.
 - Before merging, run the game's tests and build, e.g. for Snakes & Ladders:
 
 ```bash
@@ -30,6 +30,10 @@ cd snakes-and-ladders
 deno test --allow-import src/game
 deno run -A npm:vite build
 ```
+
+## Licence
+
+MIT: anyone may use, copy, change and share the code, including in their own projects, as long as they keep the copyright notice. See [`LICENSE`](LICENSE). The fonts keep their own (SIL Open Font) licence.
 
 ## Publishing
 

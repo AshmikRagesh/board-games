@@ -3,6 +3,8 @@
   "specifiers": {
     "jsr:@std/assert@1": "1.0.19",
     "jsr:@std/internal@^1.0.12": "1.0.14",
+    "npm:@fontsource/bungee@^5.3.1": "5.3.1",
+    "npm:@fontsource/rubik@^5.3.1": "5.3.1",
     "npm:@types/react-dom@^19.1.0": "19.3.0_@types+react@19.3.3",
     "npm:@types/react@^19.1.0": "19.3.3",
     "npm:@types/three@0.180": "0.180.0",
@@ -295,6 +297,12 @@
       "integrity": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==",
       "os": ["win32"],
       "cpu": ["x64"]
+    },
+    "@fontsource/bungee@5.3.1": {
+      "integrity": "sha512-F7CyyMN6ubuoWDWUMfwJlVYU1fDuCBzXGXAJ9f5G0mwNZX/J/sIbgKkQOvTIGoOIg7urE5mr2QUyu9gvVhXTvQ=="
+    },
+    "@fontsource/rubik@5.3.1": {
+      "integrity": "sha512-QU6umDA1tqXYF9ryLhGa7VzA2BIV6fsALfEICmj4B89N+x4cT9utW07gm1JE0raPl3FqPfbnrXoLUGEKNaiksA=="
     },
     "@jridgewell/gen-mapping@0.3.13": {
       "integrity": "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==",
@@ -783,6 +791,8 @@
   "workspace": {
     "packageJson": {
       "dependencies": [
+        "npm:@fontsource/bungee@^5.3.1",
+        "npm:@fontsource/rubik@^5.3.1",
         "npm:@types/react-dom@^19.1.0",
         "npm:@types/react@^19.1.0",
         "npm:@types/three@0.180",

@@ -63,15 +63,18 @@ function audio(): AudioContext {
   return ctx;
 }
 
-// Browsers (iOS especially) only allow audio after a user gesture.
+// Browsers (iOS especially) only allow audio after a user gesture, and iOS also pauses it
+// ("interrupted") when a call comes in or the player switches apps. Every tap or key wakes it
+// again if it isn't running, and so does coming back to the tab.
 if (typeof window !== "undefined") {
-  const unlock = () => {
+  const wake = () => {
     const c = audio();
-    if (c.state === "suspended") c.resume();
-    if (c.state === "running") events.forEach((e) => window.removeEventListener(e, unlock, true));
+    if (c.state !== "running") c.resume().catch(() => {});
   };
-  const events = ["pointerdown", "keydown", "touchend"];
-  events.forEach((e) => window.addEventListener(e, unlock, true));
+  for (const e of ["pointerdown", "keydown", "touchend"]) window.addEventListener(e, wake, true);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && ctx) wake();
+  });
 }
 
 export function isMuted() {

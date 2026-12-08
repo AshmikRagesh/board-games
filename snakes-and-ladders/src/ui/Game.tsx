@@ -3,6 +3,7 @@ import { isMuted, onMuteChange, setMuted, sfx } from "../audio/sfx.ts";
 import { count, hush, isVoiceOn, onVoiceChange, say as speak, setVoiceOn, voiceSupported } from "../audio/voice.ts";
 import type { Mark } from "../game/players.ts";
 import { applyResult, newGame, resolveRoll, rollDie, standings, type GameState, type MoveResult } from "../game/rules.ts";
+import { clearGame, saveGame, type SavedGame } from "../game/save.ts";
 import { boardOf, toPlayers, type Setup } from "../game/setup.ts";
 import { getTheme } from "../game/themes.ts";
 import { awards, type Feats } from "../game/awards.ts";
@@ -70,32 +71,42 @@ interface LogEntry {
   tag: Tag;
 }
 
-export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup; onExit: () => void }) {
+export type SavedRun = SavedGame<LogEntry>;
+
+export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setup: Setup; resume?: SavedRun | null; onExit: () => void }) {
   const slot = useRef<HTMLDivElement>(null);
   useBoardSlot(scene, slot);
   const fresh = () => newGame(toPlayers(setup), boardOf(setup), setup.rules);
 
-  const [state, setState] = useState<GameState>(fresh);
+  const [state, setState] = useState<GameState>(() => resume?.state ?? fresh());
   const stateRef = useRef(state);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const gameId = useRef(0);
   const cpuTimer = useRef<number | undefined>(undefined);
   const [status, setStatus] = useState<Status>({ who: 0, text: "", tone: "info" });
-  const [lastRoll, setLastRoll] = useState<number | null>(null);
+  const [lastRoll, setLastRoll] = useState<number | null>(resume?.lastRoll ?? null);
   const [view, setViewState] = useState<ViewMode>(() => (localStorage.getItem(VIEW_KEY) === "top" ? "top" : "iso"));
   const [muted, setMutedState] = useState(isMuted());
   const [voiceOn, setVoiceState] = useState(isVoiceOn());
-  const [log, setLog] = useState<LogEntry[]>([]);
+  const [log, setLog] = useState<LogEntry[]>(resume?.log ?? []);
   const [showWin, setShowWin] = useState(false);
   const [confirm, setConfirm] = useState<null | "restart" | "exit">(null);
   const [holding, setHolding] = useState(false);
   /** The board is laying itself out (tiles, ladders, snakes, pawns); turns wait until it's done. */
   const [setting, setSetting] = useState(true);
   const holdTimer = useRef<number | null>(null);
-  const logId = useRef(0);
+  const logId = useRef(Math.max(0, ...(resume?.log ?? []).map((e) => e.id)));
   /** Biggest single climb and fall per player, for the end-of-game awards. */
-  const feats = useRef(state.players.map(() => ({ climb: 0, fall: 0 })));
+  const feats = useRef(resume?.feats ?? state.players.map(() => ({ climb: 0, fall: 0 })));
+
+  // Keep the game on this device after every turn, so a reload picks it up where it was. A game
+  // that hasn't started, or has been won, has nothing worth keeping.
+  useEffect(() => {
+    if (state.winner === null && state.stats.some((x) => x.rolls > 0)) {
+      saveGame({ setup, state, log, feats: feats.current, lastRoll });
+    } else clearGame();
+  }, [state, log, lastRoll, setup]);
   const theme = getTheme(setup.themeId);
   const humans = state.players.filter((p) => p.kind === "human").length;
 
@@ -283,7 +294,7 @@ export function Game({ scene, setup, onExit }: { scene: BoardScene; setup: Setup
     scene.resetView(true); // swing the table round so Start faces the players
     scene.setBoard(s.board);
     scene.setPlayers(s.players, s.positions);
-    say(0, "Setting up the board…");
+    say(s.turn, resume ? "Welcome back! Picking up where you left off…" : "Setting up the board…");
     const id = gameId.current;
     scene
       .intro({

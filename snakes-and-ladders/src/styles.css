@@ -1548,6 +1548,16 @@ button:disabled {
   height: 48px;
   font-size: 15px;
 }
+/* Notices that stand in for the board: no 3D on this device, or the graphics were paused. */
+.notice {
+  z-index: 30;
+}
+.notice .confirm p {
+  line-height: 1.5;
+}
+.notice-action {
+  width: 100%;
+}
 
 /* ---------- awards ---------- */
 .awards {
