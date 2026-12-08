@@ -119,6 +119,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                       className="seat-name"
                       value={seat.name}
                       maxLength={12}
+                      placeholder={`Player ${i + 1}`}
                       spellCheck={false}
                       aria-label={`Player ${i + 1} name`}
                       onChange={(e) => update(i, { name: e.target.value })}
@@ -188,7 +189,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
         </section>
 
         <section className="sect" aria-labelledby="h-board">
-          <h2 id="h-board">Pick a board</h2>
+          <h2 id="h-board">Pick a look</h2>
           <div className="boards" role="radiogroup" aria-labelledby="h-board">
             {THEMES.map((t) => (
               <button

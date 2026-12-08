@@ -165,7 +165,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
           s.turn,
           shared
             ? says(p.name, "Your turn! Hold to shake", `${p.name}'s turn, pass the device`)
-            : says(p.name, "Your roll! Hold to shake", `${p.name}, your roll!`),
+            : says(p.name, "Your turn! Hold to shake", `${p.name}, your turn!`),
         );
         if (s.players.filter((x) => x.kind === "human").length > 1 || s.stats.some((st) => st.rolls > 0)) sfx.turn();
       }
@@ -206,7 +206,9 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
       const text =
         r.outcome === "need-six" ? `${value}. Need a 6 to start` : r.outcome === "overshoot" ? `${value}. Need exactly ${100 - r.from}` : "Three 6s. Turn lost";
       say(who, text, "warn");
-      scene.callout(String(value), r.from, "info", r.outcome === "need-six" ? "Need a 6" : r.outcome === "overshoot" ? "Too far" : "Three 6s");
+      scene.callout(r.outcome === "need-six" ? "Need a 6" : r.outcome === "overshoot" ? "Too far!" : "Three 6s!", r.from, "info", {
+        detail: r.outcome === "forfeit" ? "Turn over" : `Rolled ${value}`,
+      });
       pushLog({ player: who, roll: value, from: r.from, to: r.from, tag: "blocked" });
       sfx.blocked();
       await scene.nudge(who);
@@ -232,12 +234,17 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
           sfx.bite();
           sfx.snake();
           scene.shake(1);
-          scene.callout(`−${r.landed - r.final}`, r.landed, "bad", "Snake!");
+          const fall = r.landed - r.final;
+          scene.callout(fall >= 40 ? "Ouch!" : fall >= 20 ? "Big bite!" : "Snake!", r.landed, "bad", { detail: `−${fall}` });
         },
         onJumpEnd: (kind) => {
           if (kind !== "ladder") return;
           sfx.ladderTop();
-          scene.callout(`+${r.final - r.landed}`, r.final, "good", "Ladder!");
+          const climb = r.final - r.landed;
+          scene.callout(climb >= 40 ? "Mega climb!" : climb >= 20 ? "Big climb!" : "Ladder!", r.final, "good", {
+            detail: `+${climb}`,
+            big: climb >= 40,
+          });
         },
       });
       if (!alive()) return;
@@ -257,7 +264,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
     if (r.won) {
       const humans = next.players.filter((x) => x.kind === "human").length;
       say(who, says(p.name, "You win!", `${p.name} wins!`), "good");
-      scene.callout("Winner!", 100, "gold");
+      scene.callout("Winner!", 100, "gold", { detail: p.name, big: true });
       speak(says(p.name, "You win!", `${p.name} wins!`), { interrupt: true, rate: 1.05, pitch: 1.15 });
       if (p.kind === "human" || humans === 0) sfx.win();
       else sfx.lose();
@@ -274,8 +281,12 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
       if (!alive()) return;
     }
     if (r.extraTurn && r.outcome === "moved") {
-      say(who, "Six! Roll again", "good");
-      scene.callout("6!", r.final, "gold", "Roll again");
+      const double = next.sixStreak === 2;
+      say(who, double ? "Double six! Roll again" : "Six! Roll again", "good");
+      scene.callout(double ? "Double six!" : "Six!", r.final, "gold", {
+        detail: double && next.rules.tripleSixForfeit ? "One more 6 ends your turn" : "Roll again",
+        big: double,
+      });
       await sleep(650);
       if (!alive()) return;
     }
@@ -295,7 +306,11 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
     scene.setBoard(s.board);
     scene.setPlayers(s.players, s.positions);
     say(s.turn, resume ? "Welcome back! Picking up where you left off…" : "Setting up the board…");
-    scene.onFlick = () => sfx.tongue();
+    // The snakes flick every 10 s; the hiss only joins every third round, and never over a move.
+    let flicks = 0;
+    scene.onFlick = () => {
+      if (++flicks % 3 === 0 && !busyRef.current) sfx.tongue();
+    };
     const id = gameId.current;
     scene
       .intro({
@@ -620,11 +635,11 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
             <b>{turnNo}</b>
           </span>
           <span className="stat">
-            <small>Board</small>
+            <small>Look</small>
             <b>{theme.name}</b>
           </span>
           <span className="stat">
-            <small>Level</small>
+            <small>Snakes</small>
             <b>{state.board.name}</b>
           </span>
           <span className="stat">
@@ -752,7 +767,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
             <p>
               {confirm === "restart"
                 ? "Everyone goes back to Start. This game's moves are lost."
-                : "You'll go back to the menu. This game's progress is lost."}
+                : "You'll go back to the menu. This game ends and won't be saved."}
             </p>
             <div className="win-actions">
               <button type="button" className="btn btn-secondary btn-lg" onClick={() => setConfirm(null)} autoFocus>

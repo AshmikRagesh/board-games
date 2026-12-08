@@ -2141,8 +2141,17 @@ export class BoardScene {
     tick();
   }
 
-  /** Floating text over a square: "+21", "SIX!". Lives in a DOM layer over the canvas. */
-  callout(text: string, square: number, tone: "good" | "bad" | "gold" | "info" = "info", sub?: string) {
+  /**
+   * A pop-up over a square for what just happened: a big word ("Ladder!", "Six!") on a sticker in
+   * the moment's colour, an optional detail under it ("+21", "Roll again"), and a burst of sparks
+   * for the good ones. Lives in a DOM layer over the canvas.
+   */
+  callout(
+    title: string,
+    square: number,
+    tone: "good" | "bad" | "gold" | "info" = "info",
+    { detail, big = false }: { detail?: string; big?: boolean } = {},
+  ) {
     const at = square > 0 ? sqPos(square) : startPos(1);
     at.y += 1.1;
     this.updateCamera();
@@ -2150,13 +2159,23 @@ export class BoardScene {
     const W = this.host.clientWidth;
     const H = this.host.clientHeight;
     const el = document.createElement("div");
-    el.className = `callout callout-${tone}`;
+    el.className = `callout callout-${tone}${big ? " is-big" : ""}`;
+    el.style.setProperty("--tilt", `${(Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3)}deg`);
     el.style.left = `${((at.x + 1) / 2) * W}px`;
     el.style.top = `${((1 - at.y) / 2) * H}px`;
-    el.innerHTML = `<b></b>${sub ? "<small></small>" : ""}`;
-    el.querySelector("b")!.textContent = text;
-    if (sub) el.querySelector("small")!.textContent = sub;
-    el.addEventListener("animationend", () => el.remove());
+    const sparks = tone === "good" || tone === "gold" ? (big ? 14 : 10) : 0;
+    el.innerHTML =
+      (sparks ? `<span class="burst" aria-hidden="true">${"<i></i>".repeat(sparks)}</span>` : "") +
+      `<span class="callout-in"><b></b>${detail ? "<em></em>" : ""}</span>`;
+    el.querySelectorAll<HTMLElement>(".burst i").forEach((s, k) => {
+      s.style.setProperty("--a", `${(360 / sparks) * k + Math.random() * 18}deg`);
+      s.style.setProperty("--r", `${(big ? 70 : 52) + Math.random() * 26}px`);
+      s.style.setProperty("--d", `${Math.round(Math.random() * 90)}ms`);
+    });
+    el.querySelector("b")!.textContent = title;
+    if (detail) el.querySelector("em")!.textContent = detail;
+    // Removed on a timer, not on animationend: with reduced motion there is no animation to end.
+    window.setTimeout(() => el.remove(), big ? 2100 : 1600);
     this.overlay.appendChild(el);
   }
 
