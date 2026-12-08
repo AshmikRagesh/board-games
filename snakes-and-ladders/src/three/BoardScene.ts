@@ -765,12 +765,14 @@ class InkPass {
           texel: { value: new THREE.Vector2() },
           ink: { value: new THREE.Color(PAL.ink) },
           depthScale: { value: 1 },
+          weight: { value: 1 },
         },
         vertexShader: /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
         fragmentShader: /* glsl */ `
           varying vec2 vUv;
           uniform sampler2D tColor, tNormal, tDepth;
           uniform vec2 texel; uniform vec3 ink; uniform float depthScale;
+          uniform float weight; // 1 when the board is big on screen, down to 0 when it's small
           float D(vec2 o){ return texture2D(tDepth, vUv + o * texel).x; }
           vec3 neutral(vec3 color){
             const float start = 0.8 - 0.04;
@@ -805,7 +807,9 @@ class InkPass {
             vec3 c = col.rgb;
             if (d < 0.9999) c = neutral(c);
             vec3 line = mix(c * 0.1, ink, 0.65);
-            float e = max(de, nEdge * 0.7);
+            // A small board keeps its outline but lightens it, and lets the fine inner lines (tile
+            // bevels, rungs, scales) fade most, so pieces read as shapes instead of dark tangles.
+            float e = max(de * mix(0.85, 1.0, weight), nEdge * 0.7 * mix(0.3, 1.0, weight));
             gl_FragColor = vec4(mix(c, line, e), 1.0);
             #include <colorspace_fragment>
           }`,
@@ -823,13 +827,38 @@ class InkPass {
     this.color.dispose();
   }
 
+  private size = { W: 1, H: 1, dpr: 1 };
+  private weight = 1;
+
   setSize(w: number, h: number, dpr: number) {
     const W = Math.max(1, Math.floor(w * dpr));
     const H = Math.max(1, Math.floor(h * dpr));
     this.color.setSize(W, H);
     this.normal.setSize(W, H);
+    this.size = { W, H, dpr };
+    this.applyWeight();
+  }
+
+  /**
+   * How big the board is on screen, in CSS pixels per board unit (a square is about one unit).
+   * Lines are drawn a fixed number of pixels wide, so on a small board (a phone, the lobby,
+   * zoomed out) they'd cover far more of each piece. Below about 55 px a square they lighten,
+   * the fine inner lines most, reaching their lightest at about 18 px.
+   */
+  setScale(ppu: number) {
+    const w = THREE.MathUtils.smoothstep(ppu, 18, 55);
+    if (Math.abs(w - this.weight) < 0.01) return;
+    this.weight = w;
+    this.applyWeight();
+  }
+
+  private applyWeight() {
+    const { W, H, dpr } = this.size;
+    const u = this.quad.material.uniforms;
+    u.weight.value = this.weight;
+    // Width stays put: thinner sampling also weakens the edge detection, and the outline goes.
     const thick = Math.max(1, dpr * 0.85);
-    this.quad.material.uniforms.texel.value.set(thick / W, thick / H);
+    u.texel.value.set(thick / W, thick / H);
   }
 
   render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.OrthographicCamera) {
@@ -1991,6 +2020,7 @@ export class BoardScene {
       d.visible = true;
       (d.material as THREE.MeshBasicMaterial).opacity = 0;
     }
+    this.ink.setScale(this.ppuBase * this.zoom);
     this.ink.render(this.renderer, this.scene, this.camera);
     for (const d of rings) d.visible = false;
     this.scene.traverse((o) => {
@@ -2906,6 +2936,7 @@ export class BoardScene {
     }
 
     this.updateCamera();
+    this.ink.setScale(this.ppuBase * this.zoom);
     this.ink.render(this.renderer, this.scene, this.camera);
     freeRetired();
     this.animating = alive;
