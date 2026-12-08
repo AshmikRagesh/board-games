@@ -1,0 +1,58 @@
+# Nudges the owner about pull requests that are ready but not live yet.
+#
+# Every two hours through the day (India time, 9 am to 9 pm), any open pull request that's been
+# waiting more than an hour gets a comment that mentions the owner, which GitHub sends as a
+# notification (the GitHub app, email, or both, depending on their settings). The previous
+# reminder is removed first, so a pull request only ever carries the latest one.
+name: Merge reminder
+
+on:
+  schedule:
+    # 03:30 to 15:30 UTC, every two hours = 9:00 am to 9:00 pm IST
+    - cron: "30 3,5,7,9,11,13,15 * * *"
+  workflow_dispatch:
+
+permissions:
+  pull-requests: write
+  issues: write
+  checks: read
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const MARK = "<!-- merge-reminder -->";
+            const { owner, repo } = context.repo;
+            const prs = await github.paginate(github.rest.pulls.list, { owner, repo, state: "open" });
+            for (const pr of prs) {
+              if (pr.draft) continue;
+              const hours = Math.floor((Date.now() - new Date(pr.created_at).getTime()) / 36e5);
+              if (hours < 1) continue;
+
+              const { data } = await github.rest.checks.listForRef({ owner, repo, ref: pr.head.sha });
+              const runs = data.check_runs;
+              const status = runs.some((r) => r.conclusion === "failure")
+                ? "The check failed, so it can't go live yet. Ask Claude to fix it."
+                : runs.some((r) => r.status !== "completed")
+                  ? "The check is still running."
+                  : "The check has passed, so it's ready to go live.";
+
+              const body = [
+                MARK,
+                `@${owner}, this pull request has been waiting ${hours} hour${hours === 1 ? "" : "s"} and isn't live yet.`,
+                "",
+                status,
+                "",
+                "Have a look and merge it when you're happy, or close it if it's no longer needed.",
+              ].join("\n");
+
+              const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number });
+              for (const c of comments.filter((c) => c.body?.includes(MARK))) {
+                await github.rest.issues.deleteComment({ owner, repo, comment_id: c.id });
+              }
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+              core.info(`Reminded about #${pr.number} (${hours} h)`);
+            }
