@@ -22,7 +22,7 @@ With Node: `npm install && npm run dev` inside the game's folder.
 
 ## Working on it
 
-- One change per branch (`git switch -c <short-name>`), opened as a pull request. `main` is protected: a pull request merges once the **Check** workflow (type check, tests, build) passes.
+- One change per branch (`git switch -c <short-name>`), opened as a pull request. `main` is protected: a pull request merges once the **Check** workflow (type check, tests, build) passes. Pull requests follow `.github/pull_request_template.md`: written for a designer first (what players see, before and after, where to look, the exact words on screen), with code details folded away at the end.
 - Before merging, run the game's tests and build, e.g. for Snakes & Ladders:
 
 ```bash
