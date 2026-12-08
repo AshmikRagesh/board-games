@@ -1265,11 +1265,13 @@ export class BoardScene {
     label.rotation.x = -Math.PI / 2;
     label.position.set(-3.0, 0.004, START_Z);
 
-    // Finish flag on 100: a gold base and knob on a white pole, and a checked flag made as a thin
-    // slab of cloth (not a single sheet), so it is solid and properly lit from behind too.
+    // Finish flag on 100: a dark base (square 100 is gold, so a gold base would vanish into it), a
+    // white pole with a gold knob, and a checked flag made as a thin slab of cloth (not a single
+    // sheet), so it is solid and properly lit from behind too.
     const flag = new THREE.Group();
     const goldPaint = paint(PAL.gold, undefined, { roughness: 0.3, metalness: 0.15 });
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.07, 24), goldPaint);
+    const basePaint = paint("#2e2924", undefined, { roughness: 0.35, metalness: 0.1 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.07, 24), basePaint);
     base.position.y = 0.035;
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 1.24, 16), paint("#ffffff", undefined, { roughness: 0.3 }));
     pole.position.y = 0.66;
