@@ -1,6 +1,6 @@
 # Board games
 
-**Play it:** https://ashmikragesh.github.io/board-games/
+**Play it:** https://play-snakes-and-ladders.vercel.app/
 
 A home for browser board games, one folder per game. They share a look: the board is a chunky, drawn 3D toy, and the UI around it is flat and quiet (hairline panels, no offset shadows, Rubik for text, Bungee only for logos and the board). `BRAINSTORM.md` has the original notes for the platform.
 
@@ -37,4 +37,9 @@ MIT: anyone may use, copy, change and share the code, including in their own pro
 
 ## Publishing
 
-Every push to `main` runs `.github/workflows/pages.yml`: it tests and builds Snakes & Ladders and publishes it to GitHub Pages, usually within a minute or two.
+The game is hosted on Vercel at https://play-snakes-and-ladders.vercel.app/ (project `board-games`, root folder `snakes-and-ladders`).
+
+- **Merging to `main`** publishes it, usually within a minute.
+- **Every pull request** gets its own preview address: Vercel posts it as a comment on the pull request, so a change can be played before it goes live.
+- **Visitors** are counted with Vercel Web Analytics (no cookies, nothing personal), on the project's Analytics tab.
+- **The old address**, ashmikragesh.github.io/board-games, forwards to the Vercel one (`.github/workflows/pages.yml`).

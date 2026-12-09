@@ -1,9 +1,11 @@
-# Publishes Snakes & Ladders to GitHub Pages on every push to main.
-name: Publish to GitHub Pages
+# The game now lives on Vercel (https://play-snakes-and-ladders.vercel.app). The old GitHub Pages
+# address stays up only to forward anyone with an old link there, keeping the rest of the path.
+name: Forward GitHub Pages to Vercel
 
 on:
   push:
     branches: [main]
+    paths: [.github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -18,22 +20,31 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: snakes-and-ladders
     steps:
-      - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-      - run: deno install
-      - run: deno test --allow-import src/game
-      - run: deno run -A npm:vite build
-        env:
-          BASE_PATH: /${{ github.event.repository.name }}/
+      - name: Write the forwarding page
+        run: |
+          mkdir site
+          cat > site/index.html <<'HTML'
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <title>Snakes &amp; Ladders has moved</title>
+              <link rel="canonical" href="https://play-snakes-and-ladders.vercel.app/" />
+              <meta http-equiv="refresh" content="0; url=https://play-snakes-and-ladders.vercel.app/" />
+              <script>
+                location.replace("https://play-snakes-and-ladders.vercel.app/" + location.search + location.hash);
+              </script>
+            </head>
+            <body>
+              <p>Snakes &amp; Ladders has moved to <a href="https://play-snakes-and-ladders.vercel.app/">play-snakes-and-ladders.vercel.app</a>.</p>
+            </body>
+          </html>
+          HTML
+          cp site/index.html site/404.html
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: snakes-and-ladders/dist
+          path: site
 
   deploy:
     needs: build
