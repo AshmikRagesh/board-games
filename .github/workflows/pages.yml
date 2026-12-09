@@ -1,4 +1,4 @@
-# The game now lives on Vercel (https://play-snakes-and-ladders.vercel.app). The old GitHub Pages
+# The game now lives on Vercel (https://snakes-and-ladders-2.vercel.app). The old GitHub Pages
 # address stays up only to forward anyone with an old link there, keeping the rest of the path.
 name: Forward GitHub Pages to Vercel
 
@@ -30,14 +30,14 @@ jobs:
             <head>
               <meta charset="utf-8" />
               <title>Snakes &amp; Ladders has moved</title>
-              <link rel="canonical" href="https://play-snakes-and-ladders.vercel.app/" />
-              <meta http-equiv="refresh" content="0; url=https://play-snakes-and-ladders.vercel.app/" />
+              <link rel="canonical" href="https://snakes-and-ladders-2.vercel.app/" />
+              <meta http-equiv="refresh" content="0; url=https://snakes-and-ladders-2.vercel.app/" />
               <script>
-                location.replace("https://play-snakes-and-ladders.vercel.app/" + location.search + location.hash);
+                location.replace("https://snakes-and-ladders-2.vercel.app/" + location.search + location.hash);
               </script>
             </head>
             <body>
-              <p>Snakes &amp; Ladders has moved to <a href="https://play-snakes-and-ladders.vercel.app/">play-snakes-and-ladders.vercel.app</a>.</p>
+              <p>Snakes &amp; Ladders has moved to <a href="https://snakes-and-ladders-2.vercel.app/">snakes-and-ladders-2.vercel.app</a>.</p>
             </body>
           </html>
           HTML

@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
  * The public address of the site, for the link preview tags in index.html (they need a full URL).
  * Set SITE_URL to override, e.g. for a custom domain later.
  */
-const SITE_URL = process.env.SITE_URL ?? "https://play-snakes-and-ladders.vercel.app/";
+const SITE_URL = process.env.SITE_URL ?? "https://snakes-and-ladders-2.vercel.app/";
 
 const siteUrl = (): Plugin => ({
   name: "site-url",
