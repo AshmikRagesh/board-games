@@ -44,7 +44,7 @@ deno test --allow-import src/game
 - **Slow phones**: if the board drops below about 38 frames a second while moving, it steps down to a lighter look (fewer pixels, a smaller shadow map, then no multisampling) and remembers that for the device. Devices that report 4 GB of memory or less start a level lighter.
 - **Two tabs**: only one tab plays at a time, so two can't overwrite the same saved game. The newest tab takes over; the other shows a note with a "Play here" button.
 - **Fonts** (Rubik, Bungee) are bundled with the site (`@fontsource`), not loaded from Google.
-- **Link preview**: `index.html` has the title, description and image that WhatsApp, iMessage, Slack and X show for a shared link. The address comes from `SITE_URL` at build time (on Vercel it's picked up by itself). The image, `public/og.png`, is drawn from the real board: with the dev server running, `tools/make-og.sh` renders it again, and the home-screen icon too.
+- **Link preview**: `index.html` has the title, description and image that WhatsApp, iMessage, Slack and X show for a shared link. The address is set in `vite.config.ts` (override with `SITE_URL` at build time). The image, `public/og.png`, is drawn from the real board: with the dev server running, `tools/make-og.sh` renders it again, and the home-screen icon too.
 
 ## Keys
 

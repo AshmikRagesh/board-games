@@ -9,6 +9,8 @@ How to write this (delete these notes before opening the pull request):
 - Numbers beat adjectives: "the set-up takes 2.5 s instead of 4 s", not "much faster".
 - Every visual change gets a picture: a before and after, or a short clip for motion.
 - Delete any section that doesn't apply, rather than writing "N/A".
+- Once Vercel comments with the preview address, paste it after "Try it" so the change can
+  be played before merging.
 - Title: what changes for the player, in a few words. "Snakes flick their tongues",
   not "Update BoardScene.ts".
 -->
@@ -16,6 +18,8 @@ How to write this (delete these notes before opening the pull request):
 ## What changes for players
 
 <!-- One or two sentences a player would understand. -->
+
+**Try it:** <!-- The Vercel preview link from Vercel's comment on this pull request. -->
 
 ## Before and after
 

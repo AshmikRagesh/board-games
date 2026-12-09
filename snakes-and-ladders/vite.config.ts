@@ -3,12 +3,9 @@ import react from "@vitejs/plugin-react";
 
 /**
  * The public address of the site, for the link preview tags in index.html (they need a full URL).
- * Set SITE_URL to override; on Vercel the project's production address is picked up by itself.
+ * Set SITE_URL to override, e.g. for a custom domain later.
  */
-const SITE_URL =
-  process.env.SITE_URL ??
-  (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}/` : null) ??
-  "https://ashmikragesh.github.io/board-games/";
+const SITE_URL = process.env.SITE_URL ?? "https://play-snakes-and-ladders.vercel.app/";
 
 const siteUrl = (): Plugin => ({
   name: "site-url",
@@ -18,7 +15,6 @@ const siteUrl = (): Plugin => ({
   },
 });
 
-// GitHub Pages serves the site from /<repo>/, so the publish workflow sets BASE_PATH.
 export default defineConfig({
   base: process.env.BASE_PATH ?? "/",
   plugins: [react(), siteUrl()],
