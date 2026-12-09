@@ -22,6 +22,8 @@ const siteUrl = (): Plugin => ({
 export default defineConfig({
   base: process.env.BASE_PATH ?? "/",
   plugins: [react(), siteUrl()],
+  // Vercel sets VERCEL=1 while it builds; the analytics script is only added there.
+  define: { __ON_VERCEL__: JSON.stringify(!!process.env.VERCEL) },
   server: { port: 5199 },
   build: {
     // The 3D engine is most of the download and rarely changes, so it gets a file of its own:

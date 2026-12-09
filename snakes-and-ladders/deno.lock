@@ -8,6 +8,7 @@
     "npm:@types/react-dom@^19.1.0": "19.3.0_@types+react@19.3.3",
     "npm:@types/react@^19.1.0": "19.3.3",
     "npm:@types/three@0.180": "0.180.0",
+    "npm:@vercel/analytics@^2.0.1": "2.0.1_react@19.3.1",
     "npm:@vitejs/plugin-react@5": "5.2.0_vite@7.3.8",
     "npm:lucide-react@^1.87.0": "1.87.0_@types+react@19.3.3_react@19.3.1",
     "npm:react-dom@^19.1.0": "19.3.1_react@19.3.1",
@@ -529,6 +530,15 @@
     "@types/webxr@0.5.24": {
       "integrity": "sha512-h8fgEd/DpoS9CBrjEQXR+dIDraopAEfu4wYVNY2tEPwk60stPWhvZMf4Foo5FakuQ7HFZoa8WceaWFervK2Ovg=="
     },
+    "@vercel/analytics@2.0.1_react@19.3.1": {
+      "integrity": "sha512-MTQG6V9qQrt1tsDeF+2Uoo5aPjqbVPys1xvnIftXSJYG2SrwXRHnqEvVoYID7BTruDz4lCd2Z7rM1BdkUehk2g==",
+      "dependencies": [
+        "react"
+      ],
+      "optionalPeers": [
+        "react"
+      ]
+    },
     "@vitejs/plugin-react@5.2.0_vite@7.3.8": {
       "integrity": "sha512-YmKkfhOAi3wsB1PhJq5Scj3GXMn3WvtQ/JC0xoopuHoXSdmtdStOpFrYaT1kie2YgFBcIe64ROzMYRjCrYOdYw==",
       "dependencies": [
@@ -796,6 +806,7 @@
         "npm:@types/react-dom@^19.1.0",
         "npm:@types/react@^19.1.0",
         "npm:@types/three@0.180",
+        "npm:@vercel/analytics@^2.0.1",
         "npm:@vitejs/plugin-react@5",
         "npm:lucide-react@^1.87.0",
         "npm:react-dom@^19.1.0",
