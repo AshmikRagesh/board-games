@@ -120,10 +120,12 @@ export function Pawn({ color, mark, size = 36 }: { color: string; mark: Mark; si
   );
 }
 
-export function PawnButton({ color, mark, ...rest }: { color: string; mark: Mark } & ButtonHTMLAttributes<HTMLButtonElement>) {
+export function PawnButton(
+  { color, mark, size = 30, ...rest }: { color: string; mark: Mark; size?: number } & ButtonHTMLAttributes<HTMLButtonElement>,
+) {
   return (
     <button type="button" className="pawn-btn" {...rest}>
-      <Pawn color={color} mark={mark} size={30} />
+      <Pawn color={color} mark={mark} size={size} />
     </button>
   );
 }

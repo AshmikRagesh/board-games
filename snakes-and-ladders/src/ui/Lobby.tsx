@@ -52,7 +52,9 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
       const used = new Set(s.seats.map((x) => x.tokenId));
       const tok = TOKENS.find((t) => !used.has(t.id))!;
       const names = new Set(s.seats.map((x) => x.name));
-      const pool = kind === "cpu" ? CPU_NAMES : [2, 3, 4, 5, 6].map((n) => `Player ${n}`);
+      // A new friend is named after their seat ("Player 3" for the third), or the next free number.
+      const seat = s.seats.length + 1;
+      const pool = kind === "cpu" ? CPU_NAMES : [seat, 2, 3, 4, 5, 6].map((n) => `Player ${n}`);
       const name = pool.find((n) => !names.has(n)) ?? `Player ${s.seats.length + 1}`;
       return { ...s, seats: [...s.seats, { name, tokenId: tok.id, kind }] };
     });
@@ -75,18 +77,39 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
         </header>
 
         <section className="sect" aria-labelledby="h-players">
-          <h2 id="h-players">Who's playing?</h2>
-          <ul className="seats">
+          <div className="sect-head">
+            <h2 id="h-players">Who's playing?</h2>
+            <span className="sect-count">{seats.length} of 6</span>
+          </div>
+          {/* A lineup of pawns, like picking pieces at the start of a board game. */}
+          <ul className="lineup">
             {seats.map((seat, i) => {
               const tok = TOKENS.find((t) => t.id === seat.tokenId) ?? TOKENS[i];
               const taken = new Set(seats.filter((_, j) => j !== i).map((x) => x.tokenId));
+              const who = seat.name || `Player ${i + 1}`;
+              const bot = seat.kind === "cpu";
               return (
-                <li key={i} className="seat" style={{ ["--c" as string]: tok.color }}>
+                <li key={i} className={`pick${bot ? " is-bot" : ""}`} style={{ ["--c" as string]: tok.color }}>
+                  {seats.length > 2 && (
+                    <button
+                      type="button"
+                      className="pick-x"
+                      aria-label={`Remove ${who}`}
+                      onClick={() => {
+                        sfx.button();
+                        setPicker(null);
+                        setSetup((s) => ({ ...s, seats: s.seats.filter((_, j) => j !== i) }));
+                      }}
+                    >
+                      <Icon.close />
+                    </button>
+                  )}
                   <div className="seat-color">
                     <PawnButton
                       color={tok.color}
                       mark={tok.mark}
-                      aria-label={`${tok.label} token, change colour`}
+                      size={40}
+                      aria-label={`${who}: ${tok.label} pawn. Change colour`}
                       aria-expanded={picker === i}
                       onClick={() => {
                         sfx.button();
@@ -94,7 +117,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                       }}
                     />
                     {picker === i && (
-                      <div className="palette" role="group" aria-label="Choose a token">
+                      <div className="palette" role="group" aria-label="Choose a colour">
                         {TOKENS.map((t) => (
                           <button
                             key={t.id}
@@ -114,69 +137,43 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                       </div>
                     )}
                   </div>
-                  <div className="seat-who">
-                    <input
-                      className="seat-name"
-                      value={seat.name}
-                      maxLength={12}
-                      placeholder={`Player ${i + 1}`}
-                      spellCheck={false}
-                      aria-label={`Player ${i + 1} name`}
-                      onChange={(e) => update(i, { name: e.target.value })}
-                    />
-                    <span className="seat-sub">{tok.label} pawn</span>
-                  </div>
-                  <div className="kind" role="radiogroup" aria-label={`Who plays ${seat.name || `player ${i + 1}`}`}>
-                    {(["human", "cpu"] as const).map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        role="radio"
-                        aria-checked={seat.kind === k}
-                        title={k === "human" ? "A person plays this seat" : "The computer plays this seat"}
-                        onClick={() => {
-                          if (seat.kind === k) return;
-                          sfx.toggle();
-                          update(i, { kind: k });
-                        }}
-                      >
-                        {k === "human" ? <Icon.person /> : <Icon.bot />}
-                        <span>{k === "human" ? "Human" : "Bot"}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <input
+                    className="seat-name"
+                    value={seat.name}
+                    maxLength={12}
+                    spellCheck={false}
+                    placeholder={`Player ${i + 1}`}
+                    aria-label={`Player ${i + 1} name`}
+                    onChange={(e) => update(i, { name: e.target.value })}
+                  />
                   <button
                     type="button"
-                    className="seat-x"
-                    aria-label={`Remove ${seat.name || `player ${i + 1}`}`}
-                    disabled={seats.length <= 2}
+                    role="switch"
+                    className="pick-kind"
+                    aria-checked={bot}
+                    aria-label={`${who} is played by ${bot ? "the computer" : "a person"}. Switch`}
+                    title={bot ? "The computer plays this pawn. Tap for a person" : "A person plays this pawn. Tap for the computer"}
                     onClick={() => {
-                      sfx.button();
-                      setSetup((s) => ({ ...s, seats: s.seats.filter((_, j) => j !== i) }));
+                      sfx.toggle();
+                      update(i, { kind: bot ? "human" : "cpu" });
                     }}
                   >
-                    <Icon.close />
+                    {bot ? <Icon.bot /> : <Icon.person />}
+                    {bot ? "Bot" : "Person"}
                   </button>
                 </li>
               );
             })}
             {seats.length < 6 && (
-              <li className="seat seat-open">
-                <span className="open-chip" aria-hidden>
-                  <Icon.plus />
-                </span>
-                <div className="seat-who">
-                  <span className="open-title">Open seat</span>
-                  <span className="seat-sub">{6 - seats.length} more can join</span>
-                </div>
-                <div className="open-actions">
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => addSeat("human")}>
-                    <Icon.personAdd /> Friend
-                  </button>
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={() => addSeat("cpu")}>
-                    <Icon.botAdd /> Bot
-                  </button>
-                </div>
+              <li className="pick pick-add">
+                <button type="button" className="add-btn" onClick={() => addSeat("human")}>
+                  <Icon.personAdd />
+                  Friend
+                </button>
+                <button type="button" className="add-btn" onClick={() => addSeat("cpu")}>
+                  <Icon.botAdd />
+                  Bot
+                </button>
               </li>
             )}
           </ul>
