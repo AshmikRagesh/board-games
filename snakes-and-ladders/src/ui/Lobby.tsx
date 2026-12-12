@@ -135,7 +135,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                   <button
                     type="button"
                     role="switch"
-                    className={`pad-kind${bot ? " is-bot" : ""}`}
+                    className="pad-bot"
                     aria-checked={bot}
                     aria-label={`${who} is played by ${bot ? "the computer" : "a person"}. Switch`}
                     title={bot ? "The computer plays this pawn. Tap for a person" : "A person plays this pawn. Tap for the computer"}
@@ -144,8 +144,8 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                       update(i, { kind: bot ? "human" : "cpu" });
                     }}
                   >
-                    {bot ? <Icon.bot /> : <Icon.person />}
-                    {bot ? "Bot" : "Person"}
+                    <span className="pad-bot-label">Bot</span>
+                    <span className="sw" aria-hidden />
                   </button>
                   {seats.length > 2 ? (
                     <button
@@ -169,11 +169,15 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
             {seats.length < 6 && (
               <li className="pad-add">
                 <button type="button" onClick={() => addSeat("human")}>
-                  <Icon.plus />
+                  <span className="pad-spot" aria-hidden>
+                    <Icon.plus />
+                  </span>
                   Add a friend
                 </button>
                 <button type="button" onClick={() => addSeat("cpu")}>
-                  <Icon.plus />
+                  <span className="pad-spot" aria-hidden>
+                    <Icon.plus />
+                  </span>
                   Add a bot
                 </button>
               </li>
