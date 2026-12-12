@@ -81,34 +81,20 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
             <h2 id="h-players">Who's playing?</h2>
             <span className="sect-count">{seats.length} of 6</span>
           </div>
-          {/* A lineup of pawns, like picking pieces at the start of a board game. */}
-          <ul className="lineup">
+          {/* Ruled rows, like names written on a score pad. */}
+          <ul className="pad">
             {seats.map((seat, i) => {
               const tok = TOKENS.find((t) => t.id === seat.tokenId) ?? TOKENS[i];
               const taken = new Set(seats.filter((_, j) => j !== i).map((x) => x.tokenId));
               const who = seat.name || `Player ${i + 1}`;
               const bot = seat.kind === "cpu";
               return (
-                <li key={i} className={`pick${bot ? " is-bot" : ""}`} style={{ ["--c" as string]: tok.color }}>
-                  {seats.length > 2 && (
-                    <button
-                      type="button"
-                      className="pick-x"
-                      aria-label={`Remove ${who}`}
-                      onClick={() => {
-                        sfx.button();
-                        setPicker(null);
-                        setSetup((s) => ({ ...s, seats: s.seats.filter((_, j) => j !== i) }));
-                      }}
-                    >
-                      <Icon.close />
-                    </button>
-                  )}
+                <li key={i} className="pad-row" style={{ ["--c" as string]: tok.color }}>
                   <div className="seat-color">
                     <PawnButton
                       color={tok.color}
                       mark={tok.mark}
-                      size={40}
+                      size={26}
                       aria-label={`${who}: ${tok.label} pawn. Change colour`}
                       aria-expanded={picker === i}
                       onClick={() => {
@@ -149,7 +135,7 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                   <button
                     type="button"
                     role="switch"
-                    className="pick-kind"
+                    className={`pad-kind${bot ? " is-bot" : ""}`}
                     aria-checked={bot}
                     aria-label={`${who} is played by ${bot ? "the computer" : "a person"}. Switch`}
                     title={bot ? "The computer plays this pawn. Tap for a person" : "A person plays this pawn. Tap for the computer"}
@@ -161,18 +147,34 @@ export function Lobby({ scene, initial, onStart }: { scene: BoardScene; initial:
                     {bot ? <Icon.bot /> : <Icon.person />}
                     {bot ? "Bot" : "Person"}
                   </button>
+                  {seats.length > 2 ? (
+                    <button
+                      type="button"
+                      className="pad-x"
+                      aria-label={`Remove ${who}`}
+                      onClick={() => {
+                        sfx.button();
+                        setPicker(null);
+                        setSetup((s) => ({ ...s, seats: s.seats.filter((_, j) => j !== i) }));
+                      }}
+                    >
+                      <Icon.close />
+                    </button>
+                  ) : (
+                    <span className="pad-x" aria-hidden />
+                  )}
                 </li>
               );
             })}
             {seats.length < 6 && (
-              <li className="pick pick-add">
-                <button type="button" className="add-btn" onClick={() => addSeat("human")}>
-                  <Icon.personAdd />
-                  Friend
+              <li className="pad-add">
+                <button type="button" onClick={() => addSeat("human")}>
+                  <Icon.plus />
+                  Add a friend
                 </button>
-                <button type="button" className="add-btn" onClick={() => addSeat("cpu")}>
-                  <Icon.botAdd />
-                  Bot
+                <button type="button" onClick={() => addSeat("cpu")}>
+                  <Icon.plus />
+                  Add a bot
                 </button>
               </li>
             )}
