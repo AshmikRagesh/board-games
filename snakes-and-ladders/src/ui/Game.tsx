@@ -16,6 +16,8 @@ const PANELS_KEY = "gb-snl:panels";
 /** Below this width the side panels can't sit beside the board, so they fold into a row of chips. */
 // Phones, and a phone on its side; styles.css lays these out with the same query.
 const NARROW = "(max-width: 820px), (max-height: 520px) and (orientation: landscape)";
+/** A phone, held either way: the board plays close up (BoardScene's PHONE_MAX). */
+const PHONE = "(max-width: 599.98px), (max-height: 599.98px)";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type PanelId = "race" | "howto" | "moves";
@@ -114,6 +116,7 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
   // stays that way next time). On narrow screens they all start as chips in a row above the
   // board, and tapping one opens it over the board until it's minimised again.
   const narrow = useMedia(NARROW);
+  const phone = useMedia(PHONE);
   const [minimised, setMinimised] = useState<Minimised>(loadMinimised);
   const [peek, setPeek] = useState<PanelId | null>(null);
   const isMini = (id: PanelId) => (narrow ? peek !== id : minimised[id]);
@@ -581,9 +584,20 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
       <li>
         <b>Snake head</b> slides you down
       </li>
-      <li>
-        <b>Drag</b> the board to spin it
-      </li>
+      {phone ? (
+        <>
+          <li>
+            <b>Drag</b> to look around, <b>pinch</b> to zoom
+          </li>
+          <li>
+            <b>Twist</b> two fingers to turn the board
+          </li>
+        </>
+      ) : (
+        <li>
+          <b>Drag</b> the board to spin it
+        </li>
+      )}
     </ul>
   );
 
