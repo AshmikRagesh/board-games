@@ -73,9 +73,24 @@ const ISO_EL = THREE.MathUtils.degToRad(33);
  */
 const COMPACT_EL = THREE.MathUtils.degToRad(56);
 const TMP_V = new THREE.Vector3();
-/** How close the camera leans in on a moving pawn on a phone. */
+const TMP_AXIS = new THREE.Vector3();
+/** How close the camera leans in on a moving pawn on a tablet held upright. */
 const FOLLOW_ZOOM = 1.75;
 const MAX_ZOOM = 3;
+/**
+ * Phones play close up: the whole board would leave every square too small to read. Sizes are a
+ * square's width on screen in CSS px: where the camera rests, the furthest a player can pinch out
+ * while the numbers and snake heads stay clear, and the closest they can pinch in.
+ */
+const CLOSE_SQ = 58;
+const CLOSE_MIN_SQ = 44;
+const CLOSE_MAX_SQ = 124;
+/** A phone: a screen whose short side is under this (CSS px), held either way. */
+const PHONE_MAX = 600;
+/** How quickly the close-up camera glides to what it's showing (a critically damped spring, per second). */
+const GLIDE = 6;
+/** The camera centres on this point of a pawn: about the middle of its body. */
+const PAWN_LIFT = 0.35;
 const TOP_EL = THREE.MathUtils.degToRad(89.4);
 const TAU = Math.PI * 2;
 const QUARTER = Math.PI / 2;
@@ -115,6 +130,8 @@ const TILE_FRAME = (() => {
 /** How far the neck joint sits behind the centre of the head's square. */
 const HEAD_CENTRE = 0.22;
 const START_Z = 6.15;
+/** The print on the start pad: just inside the pad's top face (4.5 × 1.05). */
+const START_PRINT = { w: 4.42, h: 0.97 };
 const DIE_REST = new THREE.Vector3(3.05, -0.1 + 0.25, START_Z);
 
 function sqPos(square: number): THREE.Vector3 {
@@ -1031,6 +1048,9 @@ export class BoardScene {
   private tiles!: THREE.InstancedMesh;
   private tileBase: THREE.Color[] = [];
   private numbers!: THREE.MeshBasicMaterial;
+  private startPrint = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+  /** Close up, the point a one-finger spin turns the board about (the pawn whose turn it is). */
+  private spinPivot: THREE.Vector3 | null = null;
   private tokens: THREE.Group[] = [];
   private players: Player[] = [];
   private positions: number[] = [];
@@ -1090,6 +1110,24 @@ export class BoardScene {
   /** On phones the camera follows the moving pawn, then settles back on the view saved here. */
   private follow: THREE.Object3D | null = null;
   private settle: { zoom: number; pan: THREE.Vector2 } | null = null;
+
+  // close-up play on phones (see CLOSE_SQ)
+  /** The screen is a phone's. */
+  private phone = false;
+  /** A game is on screen on a phone, so the camera plays close up, centred on `lookNow`. */
+  private close = false;
+  /** The square size (CSS px) the player has pinched to, and the size on screen right now. */
+  private closeSq = CLOSE_SQ;
+  private sqNow = CLOSE_SQ;
+  private sqVel = 0;
+  /** The point of the table at the middle of the frame, and how fast it's gliding. */
+  private lookNow = new THREE.Vector3();
+  private lookVel = new THREE.Vector3();
+  /** Where the camera is gliding to: a piece it keeps in the middle, else a fixed point. */
+  private lookAt: THREE.Object3D | null = null;
+  private lookGoal = new THREE.Vector3();
+  /** Pop-ups over squares, kept over their square as the camera moves. */
+  private callouts: { el: HTMLElement; at: THREE.Vector3; big: boolean }[] = [];
 
   private tweens: Tween[] = [];
   private queued = false;
@@ -1246,24 +1284,16 @@ export class BoardScene {
     for (const o of [pad, well]) o.receiveShadow = true;
     pad.castShadow = true;
 
-    const label = fxOnly(
-      new THREE.Mesh(
-        new THREE.PlaneGeometry(4.3, 0.9),
-        new THREE.MeshBasicMaterial({
-          transparent: true,
-          depthWrite: false,
-          map: canvasTex(860, 180, (g) => {
-            g.fillStyle = "rgba(27,23,18,0.55)";
-            g.font = '400 54px "Bungee", sans-serif';
-            g.textAlign = "right";
-            g.textBaseline = "middle";
-            g.fillText("START ▸", 840, 92);
-          }),
-        }),
-      ),
-    );
+    const label = fxOnly(new THREE.Mesh(new THREE.PlaneGeometry(START_PRINT.w, START_PRINT.h), this.startPrint));
     label.rotation.x = -Math.PI / 2;
     label.position.set(-3.0, 0.004, START_Z);
+    this.paintStart();
+    document.fonts?.load('400 60px "Bungee"').then(() => {
+      if (!this.disposed) {
+        this.paintStart();
+        this.requestRender();
+      }
+    });
 
     // Finish flag on 100: a dark base (square 100 is gold, so a gold base would vanish into it), a
     // white pole with a gold knob, and a checked flag made as a thin slab of cloth (not a single
@@ -1291,6 +1321,55 @@ export class BoardScene {
     this.waveFlag(0, 0.04);
 
     this.scene.add(plinth, frame, this.tiles, sheet, pad, well, label, flag);
+  }
+
+  /**
+   * The start pad's print, in the same ink and lettering as the square numbers so it reads as part
+   * of the board: a dashed box the pawns wait in, and START with an arrow along the first row.
+   */
+  private paintStart() {
+    const PX = 256; // canvas px per world unit, about what the square numbers get
+    const W = Math.round(START_PRINT.w * PX);
+    const H = Math.round(START_PRINT.h * PX);
+    const ink = PAL.ink;
+    const tex = canvasTex(W, H, (g) => {
+      const inset = 0.07 * PX;
+      const r = 0.12 * PX;
+      g.strokeStyle = ink;
+      g.globalAlpha = 0.6;
+      g.lineWidth = 0.04 * PX;
+      g.setLineDash([0.16 * PX, 0.1 * PX]);
+      // Drawn with arcTo rather than roundRect, which older iPhones' Safari doesn't have.
+      const [x0, y0, x1, y1] = [inset, inset, W - inset, H - inset];
+      g.beginPath();
+      g.moveTo(x0 + r, y0);
+      g.arcTo(x1, y0, x1, y1, r);
+      g.arcTo(x1, y1, x0, y1, r);
+      g.arcTo(x0, y1, x0, y0, r);
+      g.arcTo(x0, y0, x1, y0, r);
+      g.closePath();
+      g.stroke();
+      g.setLineDash([]);
+      g.globalAlpha = 1;
+      g.fillStyle = ink;
+      g.font = `400 ${0.36 * PX}px "Bungee", sans-serif`;
+      g.textAlign = "right";
+      g.textBaseline = "middle";
+      const right = W - 0.3 * PX;
+      const tri = 0.2 * PX;
+      // A solid arrow after the word, pointing the way the first row runs (1 to 10).
+      g.beginPath();
+      g.moveTo(right, H / 2);
+      g.lineTo(right - tri * 0.9, H / 2 - tri * 0.6);
+      g.lineTo(right - tri * 0.9, H / 2 + tri * 0.6);
+      g.closePath();
+      g.fill();
+      g.fillText("START", right - tri * 0.9 - 0.12 * PX, H / 2 + 0.02 * PX);
+    });
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.startPrint.map?.dispose();
+    this.startPrint.map = tex;
+    this.startPrint.needsUpdate = true;
   }
 
   private paintNumbers() {
@@ -1772,9 +1851,17 @@ export class BoardScene {
     this.activeIndex = i;
     const tok = this.tokens[i];
     this.marker.visible = !!tok;
-    if (!tok) return;
+    if (!tok) {
+      this.leaveClose();
+      return;
+    }
     (this.marker.material as THREE.MeshStandardMaterial).color.set(this.players[i].color);
     this.hello(tok);
+    // On a phone the first turn swoops in from the whole board. After that the camera goes to a
+    // person's pawn when their turn comes; a bot's turn goes straight to its throw instead.
+    const first = !this.close;
+    this.syncClose();
+    if (this.close && (first || this.players[i].kind !== "cpu")) this.aim(tok);
     this.requestRender();
   }
 
@@ -2087,6 +2174,7 @@ export class BoardScene {
   /** Throws the 3D die into the well and settles it on `value`. */
   throwDie(value: number, onBounce?: (strength: number) => void) {
     this.rattling = false;
+    this.aimDie();
     const end = DIE_REST.clone().add(new THREE.Vector3((Math.random() - 0.5) * 1.2, 0, (Math.random() - 0.5) * 0.25));
     // Always thrown from the viewer's side of the table.
     const toCam = new THREE.Vector3(Math.sin(this.az), 0, Math.cos(this.az));
@@ -2129,6 +2217,7 @@ export class BoardScene {
   holdDie() {
     if (this.rattling) return;
     this.rattling = true;
+    this.aimDie();
     const base = this.die.position.clone();
     const q0 = this.die.quaternion.clone();
     const q = new THREE.Quaternion();
@@ -2160,21 +2249,13 @@ export class BoardScene {
   ) {
     const at = square > 0 ? sqPos(square) : startPos(1);
     at.y += 1.1;
-    this.updateCamera();
-    at.project(this.camera);
-    const W = this.host.clientWidth;
-    const H = this.host.clientHeight;
     const el = document.createElement("div");
     el.className = `callout callout-${tone}${big ? " is-big" : ""}`;
     el.style.setProperty("--tilt", `${(Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 3)}deg`);
-    // Kept inside the board area, so a pop-up over a square near an edge isn't cut off.
-    // (the frame is the part of the canvas not covered by the bars and panels).
-    const f = this.frameRect.w > 1 ? this.frameRect : { x: 0, y: 0, w: W, h: H };
-    const edge = Math.min(big ? 120 : 90, f.w / 2);
-    const x = Math.min(f.x + f.w - edge, Math.max(f.x + edge, ((at.x + 1) / 2) * W));
-    const y = Math.min(f.y + f.h - 10, Math.max(f.y + (big ? 96 : 76), ((1 - at.y) / 2) * H));
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
+    const pin = { el, at, big };
+    this.updateCamera();
+    this.placeCallout(pin);
+    this.callouts.push(pin);
     const sparks = tone === "good" || tone === "gold" ? (big ? 14 : 10) : 0;
     el.innerHTML =
       (sparks ? `<span class="burst" aria-hidden="true">${"<i></i>".repeat(sparks)}</span>` : "") +
@@ -2187,8 +2268,26 @@ export class BoardScene {
     el.querySelector("b")!.textContent = title;
     if (detail) el.querySelector("em")!.textContent = detail;
     // Removed on a timer, not on animationend: with reduced motion there is no animation to end.
-    window.setTimeout(() => el.remove(), big ? 2100 : 1600);
+    window.setTimeout(() => {
+      el.remove();
+      this.callouts = this.callouts.filter((c) => c !== pin);
+    }, big ? 2100 : 1600);
     this.overlay.appendChild(el);
+  }
+
+  /** Puts a pop-up over its square, as the camera sees it now. */
+  private placeCallout({ el, at, big }: { el: HTMLElement; at: THREE.Vector3; big: boolean }) {
+    const p = TMP_V.copy(at).project(this.camera);
+    const W = this.host.clientWidth;
+    const H = this.host.clientHeight;
+    // Kept inside the board area, so a pop-up over a square near an edge isn't cut off.
+    // (the frame is the part of the canvas not covered by the bars and panels).
+    const f = this.frameRect.w > 1 ? this.frameRect : { x: 0, y: 0, w: W, h: H };
+    const edge = Math.min(big ? 120 : 90, f.w / 2);
+    const x = Math.min(f.x + f.w - edge, Math.max(f.x + edge, ((p.x + 1) / 2) * W));
+    const y = Math.min(f.y + f.h - 10, Math.max(f.y + (big ? 96 : 76), ((1 - p.y) / 2) * H));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
   }
 
   /** A short camera jolt (snake bites, big landings). */
@@ -2204,7 +2303,9 @@ export class BoardScene {
   async playMove(r: MoveResult, hooks: MoveHooks = {}) {
     const tok = this.tokens[r.player];
     if (!tok) return;
-    this.startFollow(tok);
+    // Close up, the camera rides along with the pawn and stays with it when the move is over.
+    if (this.close) this.aim(tok);
+    else this.startFollow(tok);
     try {
       await this.animateMove(r, tok, hooks);
     } finally {
@@ -2419,6 +2520,7 @@ export class BoardScene {
   nudge(i: number) {
     const tok = this.tokens[i];
     if (!tok) return Promise.resolve();
+    if (this.close) this.aim(tok);
     const rig = tok.userData.rig as THREE.Group;
     return this.tween(420, linear, (t) => {
       rig.rotation.z = Math.sin(t * Math.PI * 6) * 0.22 * (1 - t);
@@ -2468,6 +2570,7 @@ export class BoardScene {
     if (!tok) return;
     const rig = tok.userData.rig as THREE.Group;
     this.marker.visible = false;
+    if (this.close) this.aim(tok);
     const colors = this.players.map((p) => p.color);
     this.burstConfetti(tok.position.clone().setY(0.6), colors, 0, 140);
     if (!this.reduced) {
@@ -2591,8 +2694,139 @@ export class BoardScene {
 
   setAttract(on: boolean) {
     this.attract = on && !this.reduced;
+    if (on) this.leaveClose();
     this.requestRender();
   }
+
+  // ---------------------------------------------------------------- close-up play (phones)
+
+  /** Turns close-up play on or off to match the screen: on for a game in progress on a phone. */
+  private syncClose() {
+    const want = this.phone && !this.attract && this.activeIndex >= 0;
+    if (want && !this.close) {
+      this.enterClose();
+      this.aim(this.tokens[this.activeIndex]);
+    } else if (!want && this.close) this.leaveClose();
+  }
+
+  private enterClose() {
+    this.updateCamera();
+    // Start from exactly what's on screen, so the swoop in begins without a jump.
+    const ppu = this.ppuBase * this.zoom;
+    this.lookNow.copy(TARGET).add(this.boardShift(-this.pan.x / ppu, this.pan.y / ppu));
+    this.lookGoal.copy(this.lookNow);
+    this.lookAt = null;
+    this.lookVel.set(0, 0, 0);
+    this.sqNow = ppu;
+    this.sqVel = 0;
+    this.follow = null;
+    this.settle = null;
+    this.close = true;
+    this.requestRender();
+  }
+
+  /** Back to the whole board (the lobby, or the screen grew past a phone's). */
+  private leaveClose() {
+    if (!this.close) return;
+    this.close = false;
+    this.lookAt = null;
+    const a = { z: this.zoom, pan: this.pan.clone() };
+    const still = new THREE.Vector2();
+    this.tween(650, sineInOut, (t) => {
+      this.zoom = THREE.MathUtils.lerp(a.z, 1, t);
+      this.pan.lerpVectors(a.pan, still, t);
+    });
+  }
+
+  /**
+   * The step across the table (level, so the board keeps turning about the middle of the screen)
+   * that moves a point (x, y) world units across the screen: right, and up.
+   */
+  private boardShift(x: number, y: number, out = new THREE.Vector3()) {
+    const e = this.camera.matrixWorld.elements;
+    // Screen-right lies flat on the table already. Screen-up leans back into it, so a step
+    // straight back moves a point up the screen by only sin(tilt) of the step.
+    const ux = e[4];
+    const uz = e[6];
+    const k = y / Math.max(0.05, ux * ux + uz * uz);
+    return out.set(e[0] * x + ux * k, 0, e[2] * x + uz * k);
+  }
+
+  /** Close up, glide the camera to a piece (and keep it in the middle as it moves) or a point. */
+  private aim(target: THREE.Object3D | THREE.Vector3 | undefined) {
+    if (!this.close || !target) return;
+    this.spinPivot = null;
+    if (target instanceof THREE.Vector3) {
+      this.lookAt = null;
+      this.lookGoal.copy(target);
+    } else this.lookAt = target;
+    this.requestRender();
+  }
+
+  /**
+   * Close up, the throw is watched in the tray. When the pawn whose turn it is fits on screen
+   * with the die, the camera frames both, so it doesn't swing away from the pawn for nothing.
+   */
+  private aimDie() {
+    if (!this.close) return;
+    const die = DIE_REST.clone().setY(PAWN_LIFT);
+    const tok = this.tokens[this.activeIndex];
+    if (tok) {
+      const pawn = tok.position.clone().setY(PAWN_LIFT);
+      const inv = this.camera.matrixWorldInverse;
+      const a = pawn.clone().applyMatrix4(inv);
+      const b = die.clone().applyMatrix4(inv);
+      const f = this.frameRect;
+      const room = 1.1; // world units of breathing space round each of them
+      if (Math.abs(a.x - b.x) < f.w / this.closeSq - 2 * room && Math.abs(a.y - b.y) < f.h / this.closeSq - 2 * room) {
+        this.aim(pawn.add(die).multiplyScalar(0.5));
+        return;
+      }
+    }
+    this.aim(die);
+  }
+
+  /**
+   * One frame of the close-up camera: the view glides on a critically damped spring (it eases out
+   * and eases in, and never overshoots) to its piece or point, and to the player's square size.
+   * Returns true while it's still moving.
+   */
+  private stepClose(now: number) {
+    if (this.dragging) {
+      this.closeClock = 0;
+      return false;
+    }
+    // Real time, even when frames come slowly (the pawn's moves keep real time too), in small
+    // steps so the spring stays steady. The first step after a rest is one frame long.
+    const dt = this.closeClock ? Math.min(0.1, (now - this.closeClock) / 1000) : 1 / 60;
+    this.closeClock = now;
+    const goal = this.lookAt ? TMP_V.copy(this.lookAt.position).setY(this.lookAt.position.y + PAWN_LIFT) : this.lookGoal;
+    const w = this.reduced ? GLIDE * 2.5 : GLIDE;
+    const n = Math.ceil(dt * 120);
+    const h = dt / n;
+    const acc = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      // a = ω²(goal − x) − 2ωv
+      acc.copy(goal).sub(this.lookNow).multiplyScalar(w * w).addScaledVector(this.lookVel, -2 * w);
+      this.lookVel.addScaledVector(acc, h);
+      this.lookNow.addScaledVector(this.lookVel, h);
+      this.sqVel += (w * w * (this.closeSq - this.sqNow) - 2 * w * this.sqVel) * h;
+      this.sqNow += this.sqVel * h;
+    }
+    const still =
+      this.lookNow.distanceTo(goal) < 0.003 && this.lookVel.length() < 0.01 &&
+      Math.abs(this.closeSq - this.sqNow) < 0.05 && Math.abs(this.sqVel) < 0.1;
+    if (still) {
+      this.lookNow.copy(goal);
+      this.lookVel.set(0, 0, 0);
+      this.sqNow = this.closeSq;
+      this.sqVel = 0;
+      this.closeClock = 0;
+    }
+    return !still;
+  }
+  /** When the close-up camera last stepped while gliding (0 at rest). */
+  private closeClock = 0;
 
   setView(mode: ViewMode) {
     const changed = mode !== this.mode;
@@ -2668,6 +2902,17 @@ export class BoardScene {
     this.settle = null;
     // Long swings take a little longer, so the board turns at an even, unhurried pace.
     const ms = Math.min(1100, 450 + 230 * Math.abs(target - a.az));
+    if (this.close) {
+      // Close up, a reset goes back to the resting size and angle on the pawn whose turn it is.
+      this.closeSq = CLOSE_SQ;
+      const tok = this.tokens[this.activeIndex];
+      if (tok) this.aim(tok);
+      this.turn(ms, sineInOut, (t) => {
+        this.az = THREE.MathUtils.lerp(a.az, target, t);
+        this.el = THREE.MathUtils.lerp(a.el, el, t);
+      });
+      return;
+    }
     this.turn(ms, sineInOut, (t) => {
       this.az = THREE.MathUtils.lerp(a.az, target, t);
       this.el = THREE.MathUtils.lerp(a.el, el, t);
@@ -2679,6 +2924,8 @@ export class BoardScene {
   /** The on-screen rectangle (CSS px, relative to the canvas) the board should fill. */
   setFrame(rect: Rect, animate = true) {
     const from = { ...this.frameRect };
+    this.phone = Math.min(window.innerWidth, window.innerHeight) < PHONE_MAX;
+    this.syncClose();
     const compact = rect.h > rect.w * 1.15;
     if (compact !== this.compact) {
       this.compact = compact;
@@ -2777,19 +3024,43 @@ export class BoardScene {
     }
     // On a phone every pixel of width counts, so the board runs almost edge to edge.
     this.ppuBase = Math.min(f.w / (2 * hx), f.h / (2 * hy)) * (tall ? 0.99 : 0.97);
+    // Close up, the square size is what's kept, whatever the angle or the frame (never smaller
+    // than the whole board, on a screen big enough to show it all at that size).
+    if (this.close) this.zoom = Math.max(1, this.sqNow / this.ppuBase);
     const ppu = this.ppuBase * this.zoom;
-    // Looking around while zoomed in stops before the board's edge leaves the middle of the frame.
+    const c = this.camera;
+    this.placeAt(c, this.az, this.el);
+    let look: THREE.Vector3 | null = null;
+    if (this.close) {
+      // The point being looked at goes in the middle of the frame.
+      look = TMP_V.copy(this.lookNow).applyMatrix4(c.matrixWorldInverse);
+      this.pan.set(-look.x * ppu, look.y * ppu);
+    }
+    // Looking around while zoomed in stops where the board's edge meets the edge of the frame.
     const bx = Math.max(0, now.hx * ppu - f.w / 2);
     const by = Math.max(0, now.hy * ppu - f.h / 2);
-    this.pan.set(THREE.MathUtils.clamp(this.pan.x, -bx, bx), THREE.MathUtils.clamp(this.pan.y, -by, by));
+    const px = THREE.MathUtils.clamp(this.pan.x, -bx, bx);
+    const py = THREE.MathUtils.clamp(this.pan.y, -by, by);
+    if (look && (px !== this.pan.x || py !== this.pan.y)) {
+      // Held at the edge: the point moves back with the view, and stops gliding past the edge,
+      // so the camera leaves the edge as soon as it's sent somewhere else.
+      const dx = -(px - this.pan.x) / ppu;
+      const dy = (py - this.pan.y) / ppu;
+      this.lookNow.add(this.boardShift(dx, dy));
+      // Screen-right is level; everything else in the glide moves the view up or down the screen.
+      const e = c.matrixWorld.elements;
+      const right = TMP_AXIS.set(e[0], e[1], e[2]);
+      const across = this.lookVel.dot(right);
+      if (dx) this.lookVel.addScaledVector(right, -across);
+      if (dy) this.lookVel.copy(right).multiplyScalar(dx ? 0 : across);
+    }
+    this.pan.set(px, py);
     const cx = f.x + f.w / 2 + this.pan.x + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp : 0);
     const cy = f.y + f.h / 2 + this.pan.y + (this.shakeAmp ? (Math.random() - 0.5) * this.shakeAmp * 0.7 : 0);
-    const c = this.camera;
     c.left = -cx / ppu;
     c.right = (W - cx) / ppu;
     c.top = cy / ppu;
     c.bottom = -(H - cy) / ppu;
-    this.placeAt(c, this.az, this.el);
     c.updateProjectionMatrix();
   }
 
@@ -2797,18 +3068,31 @@ export class BoardScene {
     const el = this.renderer.domElement;
     const pts = new Map<number, { x: number; y: number }>();
     let last = { x: 0, y: 0, t: 0 };
-    let pinch: { d: number; zoom: number; x: number; y: number } | null = null;
+    let pinch: { d: number; zoom: number; sq: number; x: number; y: number; a: number; twist: number; turning: boolean } | null = null;
     let travel = 0;
     let tap = { t: 0, x: 0, y: 0 };
     const spread = () => {
       const [a, b] = [...pts.values()];
-      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+      return {
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+        a: Math.atan2(b.y - a.y, b.x - a.x),
+      };
     };
-    // Any touch or scroll hands the camera back to the player, even mid-move.
+    // Any touch or scroll hands the camera back to the player, even mid-move. Close up, it stays
+    // where they leave it until the game next has something to show (a turn, a throw, a move).
     const takeOver = () => {
       this.follow = null;
       this.settle = null;
       this.vaz = 0;
+      if (this.close) {
+        this.lookAt = null;
+        this.lookGoal.copy(this.lookNow);
+        this.lookVel.set(0, 0, 0);
+        this.closeSq = this.sqNow;
+        this.sqVel = 0;
+      }
     };
     el.addEventListener("pointerdown", (e) => {
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2816,11 +3100,16 @@ export class BoardScene {
       takeOver();
       if (pts.size === 2) {
         const s = spread();
-        pinch = { d: s.d, zoom: this.zoom, x: s.x, y: s.y };
+        pinch = { d: s.d, zoom: this.zoom, sq: this.sqNow, x: s.x, y: s.y, a: s.a, twist: 0, turning: false };
         travel = Infinity; // a pinch is never a tap
       } else if (pts.size === 1) {
         this.dragging = true;
         travel = 0;
+        // Close up, a spin turns the board about the pawn whose turn it is, while it's on screen,
+        // so it stays where it is instead of swinging away; otherwise about the middle.
+        const tok = this.tokens[this.activeIndex];
+        const v = tok && this.close ? TMP_V.copy(tok.position).project(this.camera) : null;
+        this.spinPivot = tok && v && Math.abs(v.x) < 0.9 && Math.abs(v.y) < 0.9 ? tok.position.clone() : null;
         last = { x: e.clientX, y: e.clientY, t: performance.now() };
         el.classList.add("is-dragging");
       }
@@ -2835,9 +3124,25 @@ export class BoardScene {
         // Two fingers: pinch to zoom around the point between them, move them to look around.
         const s = spread();
         const r = el.getBoundingClientRect();
-        this.zoomAt(pinch.zoom * (s.d / pinch.d), s.x - r.left, s.y - r.top);
-        this.pan.x += s.x - pinch.x;
-        this.pan.y += s.y - pinch.y;
+        if (this.close) {
+          // Close up: pinch to zoom, move both fingers to look around, twist them to turn the board
+          // (one finger spins it too).
+          this.closeZoomAt(pinch.sq * (s.d / pinch.d), s.x - r.left, s.y - r.top);
+          this.panClose(s.x - pinch.x, s.y - pinch.y);
+          let da = Math.atan2(Math.sin(s.a - pinch.a), Math.cos(s.a - pinch.a));
+          pinch.a = s.a;
+          if (!pinch.turning) {
+            // A pinch always wobbles a little: the board only turns once the fingers clearly twist.
+            pinch.twist += da;
+            pinch.turning = Math.abs(pinch.twist) > 0.16;
+            da = pinch.turning ? pinch.twist : 0;
+          }
+          this.az += da;
+        } else {
+          this.zoomAt(pinch.zoom * (s.d / pinch.d), s.x - r.left, s.y - r.top);
+          this.pan.x += s.x - pinch.x;
+          this.pan.y += s.y - pinch.y;
+        }
         pinch.x = s.x;
         pinch.y = s.y;
         this.requestRender();
@@ -2848,13 +3153,15 @@ export class BoardScene {
       const dx = e.clientX - last.x;
       const dy = e.clientY - last.y;
       travel += Math.abs(dx) + Math.abs(dy);
-      if (e.pointerType !== "mouse" && this.zoom > 1.05) {
-        // Zoomed in on a touch screen, one finger looks around instead of turning the table.
+      if (!this.close && e.pointerType !== "mouse" && this.zoom > 1.05) {
+        // Zoomed in on a tablet, one finger looks around instead of turning the table.
         this.pan.x += dx;
         this.pan.y += dy;
       } else {
+        // One finger (or the mouse) spins the table and tilts it. Close up on a phone it turns
+        // about the pawn whose turn it is (turnBy), so that stays put; two fingers move around.
         const daz = -dx * 0.0065;
-        this.az += daz;
+        this.turnBy(daz);
         this.vaz = (daz / Math.max(1, now - last.t)) * 1000 * 0.9;
         if (this.mode === "iso") this.el = THREE.MathUtils.clamp(this.el + dy * 0.004, 0.3, 1.25);
       }
@@ -2896,12 +3203,56 @@ export class BoardScene {
         e.preventDefault();
         takeOver();
         const r = el.getBoundingClientRect();
-        this.zoomAt(this.zoom * Math.exp(-e.deltaY * 0.0012), e.clientX - r.left, e.clientY - r.top);
+        const k = Math.exp(-e.deltaY * 0.0012);
+        if (this.close) this.closeZoomAt(this.closeSq * k, e.clientX - r.left, e.clientY - r.top);
+        else this.zoomAt(this.zoom * k, e.clientX - r.left, e.clientY - r.top);
         this.requestRender();
       },
       { passive: false },
     );
     el.addEventListener("dblclick", () => this.resetView());
+  }
+
+  /**
+   * Spin the table by da. Close up with a pivot, the board turns about that point, so it keeps
+   * its place on screen: the view's centre swings round it by the same angle the camera turns.
+   */
+  private turnBy(da: number) {
+    const p = this.close ? this.spinPivot : null;
+    if (p) {
+      const dx = this.lookNow.x - p.x;
+      const dz = this.lookNow.z - p.z;
+      const c = Math.cos(da);
+      const s = Math.sin(da);
+      this.lookNow.x = p.x + dx * c + dz * s;
+      this.lookNow.z = p.z - dx * s + dz * c;
+      this.lookGoal.copy(this.lookNow);
+    }
+    this.az += da;
+  }
+
+  /** Close up: slide the view by (dx, dy) CSS px, the way a finger drags the board. */
+  private panClose(dx: number, dy: number) {
+    const ppu = this.ppuBase * this.zoom;
+    this.lookNow.add(this.boardShift(-dx / ppu, dy / ppu));
+    this.lookGoal.copy(this.lookNow);
+  }
+
+  /**
+   * Close up: squares `sq` px wide, kept between the clear-to-read limits, with the board point
+   * under (sx, sy) (CSS px in the canvas) staying under the fingers.
+   */
+  private closeZoomAt(sq: number, sx: number, sy: number) {
+    const s1 = THREE.MathUtils.clamp(sq, CLOSE_MIN_SQ, CLOSE_MAX_SQ);
+    const ppu0 = this.ppuBase * this.zoom;
+    const ppu1 = this.ppuBase * Math.max(1, s1 / this.ppuBase);
+    this.closeSq = this.sqNow = s1;
+    this.sqVel = 0;
+    this.zoom = ppu1 / this.ppuBase;
+    const f = this.frameRect;
+    const k = 1 / ppu0 - 1 / ppu1;
+    this.lookNow.add(this.boardShift((sx - (f.x + f.w / 2)) * k, -(sy - (f.y + f.h / 2)) * k));
+    this.lookGoal.copy(this.lookNow);
   }
 
   /** Zoom to z, keeping the board point under (sx, sy) (CSS px in the canvas) where it is. */
@@ -2915,9 +3266,9 @@ export class BoardScene {
     this.zoom = z1;
   }
 
-  /** On a phone the camera leans in on the pawn that's moving (see frame). */
+  /** On a tablet held upright the camera leans in on the pawn that's moving (see frame). */
   private startFollow(tok: THREE.Object3D) {
-    if (!this.compact || this.reduced || this.dragging) return;
+    if (!this.compact || this.close || this.reduced || this.dragging) return;
     if (!this.settle) this.settle = { zoom: this.zoom, pan: this.pan.clone() };
     this.follow = tok;
     this.requestRender();
@@ -3058,11 +3409,13 @@ export class BoardScene {
       alive = true;
     }
     if (!this.dragging && Math.abs(this.vaz) > 0.002) {
-      this.az += this.vaz * dt;
+      this.turnBy(this.vaz * dt);
       this.vaz *= Math.exp(-dt * 3.2);
       alive = true;
     }
     if (this.stepConfetti(dt)) alive = true;
+
+    if (this.close && this.stepClose(now)) alive = true;
 
     if (this.settle && !this.dragging) {
       // Ease towards the moving pawn (kept mid-frame, as far as the board's edges allow), then,
@@ -3087,7 +3440,7 @@ export class BoardScene {
     }
 
     const tok = this.tokens[this.activeIndex];
-    this.marker.scale.setScalar(this.compact ? 1.4 : 1);
+    this.marker.scale.setScalar(this.compact && !this.close ? 1.4 : 1);
     if (this.marker.visible && tok) {
       const rig = tok.userData.rig as THREE.Group;
       const t = now / 1000;
@@ -3097,6 +3450,7 @@ export class BoardScene {
     }
 
     this.updateCamera();
+    for (const c of this.callouts) this.placeCallout(c);
     this.ink.setScale(this.ppuBase * this.zoom);
     this.ink.render(this.renderer, this.scene, this.camera);
     freeRetired();
