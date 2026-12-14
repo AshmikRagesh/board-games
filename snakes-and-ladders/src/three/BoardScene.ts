@@ -130,6 +130,8 @@ const TILE_FRAME = (() => {
 /** How far the neck joint sits behind the centre of the head's square. */
 const HEAD_CENTRE = 0.22;
 const START_Z = 6.15;
+/** The print on the start pad: just inside the pad's top face (4.5 × 1.05). */
+const START_PRINT = { w: 4.42, h: 0.97 };
 const DIE_REST = new THREE.Vector3(3.05, -0.1 + 0.25, START_Z);
 
 function sqPos(square: number): THREE.Vector3 {
@@ -1046,6 +1048,9 @@ export class BoardScene {
   private tiles!: THREE.InstancedMesh;
   private tileBase: THREE.Color[] = [];
   private numbers!: THREE.MeshBasicMaterial;
+  private startPrint = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+  /** Close up, the point a one-finger spin turns the board about (the pawn whose turn it is). */
+  private spinPivot: THREE.Vector3 | null = null;
   private tokens: THREE.Group[] = [];
   private players: Player[] = [];
   private positions: number[] = [];
@@ -1279,24 +1284,16 @@ export class BoardScene {
     for (const o of [pad, well]) o.receiveShadow = true;
     pad.castShadow = true;
 
-    const label = fxOnly(
-      new THREE.Mesh(
-        new THREE.PlaneGeometry(4.3, 0.9),
-        new THREE.MeshBasicMaterial({
-          transparent: true,
-          depthWrite: false,
-          map: canvasTex(860, 180, (g) => {
-            g.fillStyle = "rgba(27,23,18,0.55)";
-            g.font = '400 54px "Bungee", sans-serif';
-            g.textAlign = "right";
-            g.textBaseline = "middle";
-            g.fillText("START ▸", 840, 92);
-          }),
-        }),
-      ),
-    );
+    const label = fxOnly(new THREE.Mesh(new THREE.PlaneGeometry(START_PRINT.w, START_PRINT.h), this.startPrint));
     label.rotation.x = -Math.PI / 2;
     label.position.set(-3.0, 0.004, START_Z);
+    this.paintStart();
+    document.fonts?.load('400 60px "Bungee"').then(() => {
+      if (!this.disposed) {
+        this.paintStart();
+        this.requestRender();
+      }
+    });
 
     // Finish flag on 100: a dark base (square 100 is gold, so a gold base would vanish into it), a
     // white pole with a gold knob, and a checked flag made as a thin slab of cloth (not a single
@@ -1324,6 +1321,55 @@ export class BoardScene {
     this.waveFlag(0, 0.04);
 
     this.scene.add(plinth, frame, this.tiles, sheet, pad, well, label, flag);
+  }
+
+  /**
+   * The start pad's print, in the same ink and lettering as the square numbers so it reads as part
+   * of the board: a dashed box the pawns wait in, and START with an arrow along the first row.
+   */
+  private paintStart() {
+    const PX = 256; // canvas px per world unit, about what the square numbers get
+    const W = Math.round(START_PRINT.w * PX);
+    const H = Math.round(START_PRINT.h * PX);
+    const ink = PAL.ink;
+    const tex = canvasTex(W, H, (g) => {
+      const inset = 0.07 * PX;
+      const r = 0.12 * PX;
+      g.strokeStyle = ink;
+      g.globalAlpha = 0.6;
+      g.lineWidth = 0.04 * PX;
+      g.setLineDash([0.16 * PX, 0.1 * PX]);
+      // Drawn with arcTo rather than roundRect, which older iPhones' Safari doesn't have.
+      const [x0, y0, x1, y1] = [inset, inset, W - inset, H - inset];
+      g.beginPath();
+      g.moveTo(x0 + r, y0);
+      g.arcTo(x1, y0, x1, y1, r);
+      g.arcTo(x1, y1, x0, y1, r);
+      g.arcTo(x0, y1, x0, y0, r);
+      g.arcTo(x0, y0, x1, y0, r);
+      g.closePath();
+      g.stroke();
+      g.setLineDash([]);
+      g.globalAlpha = 1;
+      g.fillStyle = ink;
+      g.font = `400 ${0.36 * PX}px "Bungee", sans-serif`;
+      g.textAlign = "right";
+      g.textBaseline = "middle";
+      const right = W - 0.3 * PX;
+      const tri = 0.2 * PX;
+      // A solid arrow after the word, pointing the way the first row runs (1 to 10).
+      g.beginPath();
+      g.moveTo(right, H / 2);
+      g.lineTo(right - tri * 0.9, H / 2 - tri * 0.6);
+      g.lineTo(right - tri * 0.9, H / 2 + tri * 0.6);
+      g.closePath();
+      g.fill();
+      g.fillText("START", right - tri * 0.9 - 0.12 * PX, H / 2 + 0.02 * PX);
+    });
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    this.startPrint.map?.dispose();
+    this.startPrint.map = tex;
+    this.startPrint.needsUpdate = true;
   }
 
   private paintNumbers() {
@@ -2709,6 +2755,7 @@ export class BoardScene {
   /** Close up, glide the camera to a piece (and keep it in the middle as it moves) or a point. */
   private aim(target: THREE.Object3D | THREE.Vector3 | undefined) {
     if (!this.close || !target) return;
+    this.spinPivot = null;
     if (target instanceof THREE.Vector3) {
       this.lookAt = null;
       this.lookGoal.copy(target);
@@ -3058,6 +3105,11 @@ export class BoardScene {
       } else if (pts.size === 1) {
         this.dragging = true;
         travel = 0;
+        // Close up, a spin turns the board about the pawn whose turn it is, while it's on screen,
+        // so it stays where it is instead of swinging away; otherwise about the middle.
+        const tok = this.tokens[this.activeIndex];
+        const v = tok && this.close ? TMP_V.copy(tok.position).project(this.camera) : null;
+        this.spinPivot = tok && v && Math.abs(v.x) < 0.9 && Math.abs(v.y) < 0.9 ? tok.position.clone() : null;
         last = { x: e.clientX, y: e.clientY, t: performance.now() };
         el.classList.add("is-dragging");
       }
@@ -3073,7 +3125,8 @@ export class BoardScene {
         const s = spread();
         const r = el.getBoundingClientRect();
         if (this.close) {
-          // Close up: pinch to zoom, move both fingers to look around, twist them to turn the board.
+          // Close up: pinch to zoom, move both fingers to look around, twist them to turn the board
+          // (one finger spins it too).
           this.closeZoomAt(pinch.sq * (s.d / pinch.d), s.x - r.left, s.y - r.top);
           this.panClose(s.x - pinch.x, s.y - pinch.y);
           let da = Math.atan2(Math.sin(s.a - pinch.a), Math.cos(s.a - pinch.a));
@@ -3100,16 +3153,15 @@ export class BoardScene {
       const dx = e.clientX - last.x;
       const dy = e.clientY - last.y;
       travel += Math.abs(dx) + Math.abs(dy);
-      if (this.close) {
-        // Close up, one finger (or the mouse) looks around the board.
-        this.panClose(dx, dy);
-      } else if (e.pointerType !== "mouse" && this.zoom > 1.05) {
-        // Zoomed in on a touch screen, one finger looks around instead of turning the table.
+      if (!this.close && e.pointerType !== "mouse" && this.zoom > 1.05) {
+        // Zoomed in on a tablet, one finger looks around instead of turning the table.
         this.pan.x += dx;
         this.pan.y += dy;
       } else {
+        // One finger (or the mouse) spins the table and tilts it. Close up on a phone it turns
+        // about the pawn whose turn it is (turnBy), so that stays put; two fingers move around.
         const daz = -dx * 0.0065;
-        this.az += daz;
+        this.turnBy(daz);
         this.vaz = (daz / Math.max(1, now - last.t)) * 1000 * 0.9;
         if (this.mode === "iso") this.el = THREE.MathUtils.clamp(this.el + dy * 0.004, 0.3, 1.25);
       }
@@ -3159,6 +3211,24 @@ export class BoardScene {
       { passive: false },
     );
     el.addEventListener("dblclick", () => this.resetView());
+  }
+
+  /**
+   * Spin the table by da. Close up with a pivot, the board turns about that point, so it keeps
+   * its place on screen: the view's centre swings round it by the same angle the camera turns.
+   */
+  private turnBy(da: number) {
+    const p = this.close ? this.spinPivot : null;
+    if (p) {
+      const dx = this.lookNow.x - p.x;
+      const dz = this.lookNow.z - p.z;
+      const c = Math.cos(da);
+      const s = Math.sin(da);
+      this.lookNow.x = p.x + dx * c + dz * s;
+      this.lookNow.z = p.z - dx * s + dz * c;
+      this.lookGoal.copy(this.lookNow);
+    }
+    this.az += da;
   }
 
   /** Close up: slide the view by (dx, dy) CSS px, the way a finger drags the board. */
@@ -3339,7 +3409,7 @@ export class BoardScene {
       alive = true;
     }
     if (!this.dragging && Math.abs(this.vaz) > 0.002) {
-      this.az += this.vaz * dt;
+      this.turnBy(this.vaz * dt);
       this.vaz *= Math.exp(-dt * 3.2);
       alive = true;
     }

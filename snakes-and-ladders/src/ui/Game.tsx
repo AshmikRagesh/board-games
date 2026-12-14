@@ -587,10 +587,10 @@ export function Game({ scene, setup, resume, onExit }: { scene: BoardScene; setu
       {phone ? (
         <>
           <li>
-            <b>Drag</b> to look around, <b>pinch</b> to zoom
+            <b>Drag</b> the board to spin it
           </li>
           <li>
-            <b>Twist</b> two fingers to turn the board
+            <b>Two fingers</b> move around and <b>pinch</b> to zoom
           </li>
         </>
       ) : (
